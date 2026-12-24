@@ -2,7 +2,7 @@
 """Plotmaster: a web page and service that drives an iDraw (DrawCore) pen plotter through its `idrawcli` engine.
 
 Home, pick a drawing from a folder (a Samba share, say), preview and plot one layer at a time, pause, resume,
-cancel, layer registration across pen changes, time estimates and webhook notifications.
+cancel, alignment across pen swaps, time estimates and webhook notifications.
 Stdlib HTTP server; geometry via lxml + svgelements. Settings come from PLOTMASTER_* environment variables
 (see the README). LAN only, no login: anyone who can reach the page can move the plotter.
 """
@@ -84,9 +84,12 @@ SEC_PER_LIFT = float(_env('PLOTMASTER_SEC_PER_LIFT', '0.58'))
 REF_SPEED_DOWN = float(_env('PLOTMASTER_REF_SPEED_PENDOWN', '2000'))   # speed_pendown the 31.0 s/m was fitted at; other speeds scale it
 REGMOVE = TOOLS + '/regmove.py'          # pen-up move from the tracked head position to another, no homing
 REG_FILE = os.path.join(WEB, 'registration.json')
-MARK_ARM = 5.0                          # mm each way: the origin mark is a 10 mm cross
-TEST_ARM = 3.0                          # the test mark is a 6 mm cross, so it can sit inside the origin mark
-MAX_SHIFT = 50.0                        # mm: largest per-layer offset accepted
+MARK_ARM = 5.0                          # mm each way: the registration mark is a 10 mm cross
+HOVER = 2.0                             # mm above the pen-down height that the pen waits at over the mark
+MARK_KEY = '#mark'                      # where the plotter's one mark is kept in registration.json
+OFFSET_KEY = '#offset'                  # and its one x/y offset, for whatever pen is fitted
+HOLD = [None]                           # the helper process that has the pen lowered, if any
+MAX_SHIFT = 50.0                        # mm: largest pen offset accepted
 SVGNS = '{http://www.w3.org/2000/svg}'
 CFG_FILE = os.path.join(WEB, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
 NOTIFY_LOG = os.path.join(WEB, 'notify.log')
@@ -108,7 +111,7 @@ EDGE = 0.05      # mm: art drawn exactly on the edge is not over it
 
 lock = threading.RLock()
 state = {
-    'busy': None,        # 'home' | 'plot' | 'abort' | 'penup' | 'move' | 'test' | None
+    'busy': None,        # 'home' | 'plot' | 'abort' | 'penup' | 'move' | 'draw' | None
     'paused': False,     # a plot was paused; the job file holds its progress
     'pausing': False,    # a pause was requested, waiting for the engine to stop
     'homed': False,
@@ -623,7 +626,7 @@ def info_for(name):
     rx, ry = reach()
     pw, ph = paper_size(eff['layout'])
     base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
-            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(name), 'layout': eff['layout'],
+            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'offset': shown_offset(), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
     if not eff['ready']:
@@ -633,7 +636,7 @@ def info_for(name):
     kind, layers = layer_groups(root)
     out = []
     for key, gs in layers.items():
-        ck = (eff['tag'], loaded_paper()['margin'], key, tuple(reg_offset(name, key)), json.dumps(reg_mark(name), sort_keys=True))
+        ck = (eff['tag'], loaded_paper()['margin'], key, reg_offset())
         if ck not in _bounds_cache:
             if len(_bounds_cache) > 500:
                 _bounds_cache.clear()
@@ -645,23 +648,27 @@ def info_for(name):
             ok = False
             why.append('no visible geometry')
         else:
-            if b[2] > lx + EDGE:
-                ok = False
-                why.append('reaches x=%.1f mm (%s ends at %.1f)' % (b[2], 'the paper' if pw < rx else "the pen's reach", lx))
-            if b[3] > ly + EDGE:
-                ok = False
-                why.append('reaches y=%.1f mm (%s ends at %.1f)' % (b[3], 'the paper' if ph < ry else "the pen's reach", ly))
+            # the reach limits where the carriage goes; the paper limits where the ink lands (the offset undone)
+            ox, oy = reg_offset()
+            for axis, far, off, most, sheet in (('x', b[2], ox, rx, pw), ('y', b[3], oy, ry, ph)):
+                if far > most + EDGE:
+                    ok = False
+                    why.append("reaches %s=%.1f mm (the pen's reach ends at %.1f)" % (axis, far, most))
+                elif far - off > sheet + EDGE:
+                    ok = False
+                    why.append('reaches %s=%.1f mm (the paper ends at %.1f)' % (axis, far - off, sheet))
             if b[0] < -EDGE or b[1] < -EDGE:
                 ok = False
-                why.append('goes above or left of the page origin')
+                why.append('needs the pen past home: reduce the margin or the offset' if ox < 0 or oy < 0
+                           else 'goes above or left of the page origin')
         out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
-                    'bounds': b, 'ok': ok, 'why': why, 'offset': list(reg_offset(name, key))})
+                    'bounds': b, 'ok': ok, 'why': why})
     return dict(base, page_w=w, page_h=h, kind=kind, layers=out)
 
 
 def all_layers_root(name):
     """The whole prepared sheet, for the preview."""
-    return add_margin(name, on_bed(etree.parse(source_path(name)).getroot()))
+    return shift(add_margin(name, on_bed(etree.parse(source_path(name)).getroot())), *reg_offset())
 
 
 # ---------------------------------------------------------------- notifications
@@ -720,6 +727,7 @@ def cfg_load():
         CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
         CFG['prep'] = d.get('prep') or {}
         CFG['paper'] = d.get('paper') or {}
+        CFG['swap'] = d.get('swap') or {}
         p = d.get('plotter') or {}
         if p.get('model') in MODELS:
             CFG['plotter'] = p
@@ -836,11 +844,24 @@ def monitor():
             pass
 
 
+def swap_signs():
+    """(x, y) signs between an offset as entered and as applied to the page, per the Pen swap settings."""
+    s = CFG.get('swap') or {}
+    return (-1 if s.get('invert_x') else 1), (-1 if s.get('invert_y') else 1)
+
+
+def shown_offset():
+    """The offset the way the operator enters it. It is stored in page directions, so changing a setting
+    changes how it reads, not what gets plotted."""
+    return [v * s or 0.0 for v, s in zip(reg_offset(), swap_signs())]
+
+
 def settings_view():
     base = machine_base()
     with lock:
         return {'url_set': bool(CFG['url']), 'url_masked': mask_url(CFG['url']) if CFG['url'] else '',
-                'events': dict(CFG['events']), 'last': dict(NOTE_LAST) or None,
+                'events': dict(CFG['events']),
+                'swap': {k: bool((CFG.get('swap') or {}).get(k)) for k in ('invert_x', 'invert_y')}, 'last': dict(NOTE_LAST) or None,
                 'plotter': dict(plotter(), models=[[k, m['name']] for k, m in MODELS.items()], reach=list(reach())),
                 'prep': dict(prep_cfg(), found=vpype_path(), version=vpype_version(vpype_path())),
                 'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
@@ -848,6 +869,8 @@ def settings_view():
 
 
 def settings_post(data):
+    if 'plotter' in data or 'machine' in data or data.get('machine_reset'):
+        release_hover()
     with lock:
         if data.get('clear_url'):
             CFG['url'] = ''
@@ -860,6 +883,8 @@ def settings_post(data):
         for k, v in (data.get('events') or {}).items():
             if k in CFG['events']:
                 CFG['events'][k] = bool(v)
+        if 'swap' in data:
+            CFG['swap'] = {k: bool((data['swap'] or {}).get(k, (CFG.get('swap') or {}).get(k))) for k in ('invert_x', 'invert_y')}
         prep = data.get('prep')
         if prep:
             new = prep_cfg()
@@ -935,8 +960,9 @@ def settings_test():
 
 
 # ---------------------------------------------------------------- registration
-# Per file: one origin mark (a cross at page x, y that is plotted with one chosen layer) and, per layer, an
-# x/y offset (mm) that shifts all of that layer's coordinates, to line up layers drawn with different pens.
+# Both belong to the plotter and its pen, never to a drawing or a layer:
+#   the mark, a position anywhere the pen reaches, drawn only on request;
+#   the offset (mm), which moves whatever is plotted next, to line up a pen with the one before it.
 REG = {}
 
 
@@ -953,13 +979,13 @@ def reg_save():
     os.replace(tmp, REG_FILE)
 
 
-def reg_offset(name, key):
-    o = REG.get(reg_id(name), {}).get('offsets', {}).get(str(key))
+def reg_offset():
+    o = REG.get(OFFSET_KEY)
     return (float(o[0]), float(o[1])) if o else (0.0, 0.0)
 
 
-def reg_mark(name):
-    return REG.get(reg_id(name), {}).get('mark')
+def reg_mark():
+    return REG.get(MARK_KEY)
 
 
 def num(v, lo, hi, what):
@@ -972,43 +998,13 @@ def num(v, lo, hi, what):
     return round(v, 2)
 
 
-def shift_layer(root, kind, layers, key, dx, dy):
-    """Translate everything in layer `key` by (dx, dy) mm, through the layer groups' transforms."""
+def shift(root, dx, dy):
+    """Translate everything drawn by (dx, dy) mm."""
     if not (dx or dy):
-        return
-    s = page_info(root)[2]
-    t = 'translate(%.5f,%.5f)' % (dx / s, dy / s)
-    if kind == 'none':
-        g = etree.Element(SVGNS + 'g')
-        g.set('transform', t)
-        for c in list(root):
-            if isinstance(c.tag, str) and etree.QName(c).localname not in ('defs', 'metadata', 'namedview', 'title', 'desc'):
-                g.append(c)
-        root.append(g)
-    else:
-        for g in layers[key]:
-            g.set('transform', (t + ' ' + (g.get('transform') or '')).strip())
-
-
-def add_cross(root, x, y, arm, off=(0.0, 0.0)):
-    """Append a plus-shaped mark centered at page (x, y) mm, shifted by off."""
-    s = page_info(root)[2]
-    g = etree.SubElement(root, SVGNS + 'g')
-    g.set('transform', 'translate(%.5f,%.5f)' % (off[0] / s, off[1] / s))
-    p = etree.SubElement(g, SVGNS + 'path')
-    a, cx, cy = arm / s, x / s, y / s
-    p.set('d', 'M %.4f %.4f L %.4f %.4f M %.4f %.4f L %.4f %.4f' % (cx - a, cy, cx + a, cy, cx, cy - a, cx, cy + a))
-    p.set('style', 'fill:none;stroke:#000000;stroke-width:%.4f' % (0.3 / s))
-
-
-def add_margin(name, root):
-    """Move an untiled drawing in from the home edges. (A tiled sheet has the margin built into it.)"""
-    m = loaded_paper()['margin']
-    if not m or is_tiled(layout_of(name)):
         return root
     s = page_info(root)[2]
     g = etree.Element(SVGNS + 'g')
-    g.set('transform', 'translate(%.5f,%.5f)' % (m / s, m / s))
+    g.set('transform', 'translate(%.5f,%.5f)' % (dx / s, dy / s))
     for c in list(root):
         if isinstance(c.tag, str) and etree.QName(c).localname not in ('defs', 'style', 'metadata', 'namedview', 'title', 'desc'):
             g.append(c)
@@ -1019,30 +1015,15 @@ def add_margin(name, root):
     return root
 
 
+def add_margin(name, root):
+    """Move an untiled drawing in from the home edges. (A tiled sheet has the margin built into it.)"""
+    m = 0 if is_tiled(layout_of(name)) else loaded_paper()['margin']
+    return shift(root, m, m)
+
+
 def job_root(name, key):
-    """The layer as it will be plotted: shifted by its offset, plus the origin mark if this layer carries it."""
-    root = add_margin(name, on_bed(layer_svg(source_path(name), key)))
-    kind, layers = layer_groups(root)
-    off = reg_offset(name, key)
-    shift_layer(root, kind, layers, key, off[0], off[1])
-    m = reg_mark(name)
-    if m and str(m['layer']) == str(key):
-        add_cross(root, m['x'], m['y'], MARK_ARM, off)
-        root.insert(0, root[-1])        # first in the document, so it is plotted before the layer
-    return root
-
-
-def test_svg(name, x, y):
-    """A page-sized SVG holding only the small test cross at page (x, y) mm."""
-    src = on_bed(etree.parse(source_path(name)).getroot())
-    root = etree.Element(src.tag, nsmap=src.nsmap)
-    for a in ('width', 'height', 'viewBox'):
-        if src.get(a):
-            root.set(a, src.get(a))
-    add_cross(root, x, y, TEST_ARM)
-    path = os.path.join(JOBS, 'test.svg')
-    etree.ElementTree(root).write(path)
-    return path
+    """The layer as it will be plotted: in from the home edges, then moved by the pen offset."""
+    return shift(add_margin(name, on_bed(layer_svg(source_path(name), key))), *reg_offset())
 
 
 # ---------------------------------------------------------------- time estimate
@@ -1262,6 +1243,9 @@ def do_home():
         if state['paused']:
             return False, 'A plot is paused: Resume it, or Abort first.'
         state.update(busy='home', started=time.time(), msg='Homing…', homed=False, tail='', job=None)
+        holding = HOLD[0] is not None
+    if holding:
+        release_hover()
     run_machine('home', [CLI, '-m', 'manual', '-M', 'machine_origin', '-f', ORIGIN_SETTINGS],
                 on_ok=lambda: state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0), msg='Homed. Ready to plot.'),
                 fail_msg='Homing failed')
@@ -1302,6 +1286,7 @@ def do_plot(name, key, override=False):
             os.remove(f)
         except OSError:
             pass
+    release_hover()
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-o', job, '--quiet', '-f', SETTINGS],
                 pre=back_to_origin(),
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '--quiet', '-f', SETTINGS],
@@ -1330,57 +1315,96 @@ def reg_check():
     return None
 
 
-def do_reg_move(name, key, ox, oy):
-    """Pen-up move to the origin mark + the entered offset, from wherever the head is (no homing)."""
-    m = reg_mark(name)
+def release_hover():
+    """Raise a pen left waiting over the mark, in the session that lowered it. True if there was one."""
+    with lock:
+        p, HOLD[0] = HOLD[0], None
+    if p is None:
+        return False
+    try:
+        p.stdin.write('\n')
+        p.stdin.close()
+        p.wait(20)
+    except Exception:  # noqa: BLE001
+        p.terminate()
+        try:
+            p.wait(5)
+        except Exception:  # noqa: BLE001
+            p.kill()
+    if p.returncode != 0:
+        set_state(homed=False, msg='Raising the pen from the mark failed: check the pen, then press Home.')
+    return True
+
+
+def do_mark(name, key, ox, oy, draw):
+    """Go to the mark + the entered offset from wherever the head is (no homing). Drawing the cross leaves the pen
+    up over its center, ready to be swapped (a new pen is clamped against the up position); a plain move waits there
+    with the pen just above the paper."""
+    m = reg_mark()
     if not m:
         return False, 'Place the mark first.'
     tx, ty = m['x'] + ox, m['y'] + oy
-    lx, ly = limits_of(name)
-    if not (0 <= tx <= lx and 0 <= ty <= ly):
+    rx, ry = reach()                       # not the paper: the mark may land on scrap beside it
+    arm = MARK_ARM if draw else 0
+    if not (arm <= tx <= rx - arm and arm <= ty <= ry - arm):
         return False, 'That position (x %.1f, y %.1f) is outside the reach of the pen.' % (tx, ty)
     err = reg_check()
     if err:
         return False, err
     if prep_running[0]:
         return False, 'Still preparing a drawing with vpype: try again in a moment.'
+    release_hover()
+    kind, fail = ('draw', 'Drawing the mark failed') if draw else ('move', 'Move failed')
     with lock:
         if state['busy']:
             return False, 'busy: %s' % state['busy']
+        if not state['homed']:
+            return False, 'Home the head first.'
         fx, fy = state['pos']
-        state.update(busy='move', started=time.time(), msg='Moving to the mark (x %.1f, y %.1f)…' % (tx, ty), tail='', job=None)
-    run_machine('move', [PY, REGMOVE, '%.3f' % fx, '%.3f' % fy, '%.3f' % tx, '%.3f' % ty],
-                on_ok=lambda: state.update(busy=None, proc=None, pos=(tx, ty),
-                                           msg='The pen is at x %.1f, y %.1f: the mark plus your offset (%.1f, %.1f), pen up.' % (tx, ty, ox, oy)),
-                fail_msg='Move failed')
-    return True, 'moving'
+        state.update(busy=kind, started=time.time(), tail='', job=None,
+                     msg='%s at x %.1f, y %.1f…' % ('Drawing the mark' if draw else 'Moving to the mark', tx, ty))
+    argv = [PY, REGMOVE] + ['%.3f' % v for v in (fx, fy, tx, ty)]
+    if draw:
+        argv += ['--draw', '%g' % MARK_ARM]
+        done = 'Mark drawn. The pen is up over x %.1f, y %.1f.' % (tx, ty)
+    else:
+        argv += ['--hover', '%g' % HOVER]
+        done = 'The pen is waiting just above x %.1f, y %.1f (offset %.1f, %.1f).' % ((tx, ty) + tuple(shown_offset()))
 
+    def worker():
+        out, p, hovered = [], None, False
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, cwd=BASE)
+            set_state(proc=p)
+            for line in p.stdout:
+                out.append(line)
+                if line.strip() == 'hovering':
+                    with lock:
+                        if state['busy'] != kind:     # aborted meanwhile
+                            break
+                        HOLD[0], hovered = p, True
+                        state.update(busy=None, proc=None, pos=(tx, ty), msg=done)
+            rc = p.wait()
+        except Exception as e:  # noqa: BLE001
+            rc, out = 1, out + [str(e)]
+        with lock:
+            if hovered:
+                if HOLD[0] is p:          # it died while waiting: nobody asked it to let go
+                    HOLD[0] = None
+                    state.update(homed=False, msg='The pen stopped waiting over the mark unexpectedly: check it, then press Home.')
+                return
+            if state['busy'] != kind:     # aborted
+                return
+            if draw and rc == 0 and not any('rror' in line for line in out):
+                state.update(busy=None, proc=None, pos=(tx, ty), msg=done)
+                return
+            state.update(busy=None, homed=False, proc=None, tail=''.join(out)[-600:],
+                         msg='%s (exit %s). Re-home before plotting.' % (fail, rc))
+            notify_fail(kind, state['msg'])
 
-def do_reg_test(name, key, ox, oy):
-    """Draw the small test cross where the origin mark + offset is, with the pen that is fitted now."""
-    m = reg_mark(name)
-    if not m:
-        return False, 'Place the mark first.'
-    tx, ty = m['x'] + ox, m['y'] + oy
-    lx, ly = limits_of(name)
-    if not (TEST_ARM <= tx <= lx - TEST_ARM and TEST_ARM <= ty <= ly - TEST_ARM):
-        return False, 'That position (x %.1f, y %.1f) is too near or beyond the edge of the reach.' % (tx, ty)
-    err = reg_check()
-    if err:
-        return False, err
-    if prep_running[0]:
-        return False, 'Still preparing a drawing with vpype: try again in a moment.'
-    job = test_svg(name, tx, ty)
-    with lock:
-        if state['busy']:
-            return False, 'busy: %s' % state['busy']
-        state.update(busy='test', started=time.time(), msg='Drawing the test mark at x %.1f, y %.1f…' % (tx, ty), tail='', job=None)
-        pre = back_to_origin()
-    run_machine('test', [CLI, job, '--quiet', '-f', SETTINGS], pre=pre,
-                on_ok=lambda: state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0),
-                                           msg='Test mark drawn at x %.1f, y %.1f (offset %.1f, %.1f). The head is back at home. Compare it with the origin mark.' % (tx, ty, ox, oy)),
-                fail_msg='Test mark failed')
-    return True, 'drawing'
+    threading.Thread(target=worker, daemon=True).start()
+    return True, 'drawing' if draw else 'moving'
 
 
 def do_pause():
@@ -1409,6 +1433,7 @@ def do_resume():
             os.remove(f)
         except OSError:
             pass
+    release_hover()
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-m', 'res_plot', '-o', job, '--quiet', '-f', SETTINGS],
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '-m', 'res_plot', '--quiet', '-f', SETTINGS],
                 run_msg='Resuming %s, layer %s…' % (j.get('file'), j.get('layer')),
@@ -1418,6 +1443,7 @@ def do_resume():
 
 
 def do_abort():
+    release_hover()
     with lock:
         p = state['proc']
         was = state['busy'] or ('paused' if state['paused'] else None)
@@ -1445,7 +1471,13 @@ def do_penup():
             return False, 'busy: %s' % state['busy']
         if state['paused']:
             return False, 'A plot is paused: Resume it, or Abort first.'
+        holding = HOLD[0] is not None
         state.update(busy='penup', started=time.time(), msg='Raising pen…')
+    if holding:
+        release_hover()
+        with lock:
+            state.update(busy=None, msg=state['msg'] if not state['homed'] else 'Pen raised.')
+        return True, 'pen up'
     run_machine('penup', [CLI, '-m', 'manual', '-M', 'raise_pen', '-f', SETTINGS],
                 on_ok=lambda: state.update(busy=None, proc=None, msg='Pen raised.'),
                 fail_msg='Raise pen failed')
@@ -1453,38 +1485,37 @@ def do_penup():
 
 
 def reg_post(action, data):
-    name, key = data.get('file'), str(data.get('layer'))
-    kind, layers = layer_groups(etree.parse(source_path(name)).getroot())
-    if key not in layers:
-        return False, 'unknown layer'
     try:
         if action == 'mark':
             with lock:
                 if state['busy'] or state['paused']:
                     return False, 'busy: the mark can only be changed while the plotter is idle.'
                 if data.get('remove'):
-                    REG.get(reg_id(name), {}).pop('mark', None)
+                    REG.pop(MARK_KEY, None)
                 else:
-                    lx, ly = limits_of(name)
-                    x = num(data.get('x'), 8, lx - 8, 'x')
-                    y = num(data.get('y'), 8, ly - 8, 'y')
-                    REG.setdefault(reg_id(name), {})['mark'] = {'layer': key, 'x': x, 'y': y}
+                    rx, ry = reach()
+                    x = num(data.get('x'), MARK_ARM, rx - MARK_ARM, 'x')
+                    y = num(data.get('y'), MARK_ARM, ry - MARK_ARM, 'y')
+                    REG[MARK_KEY] = {'x': x, 'y': y}
                 reg_save()
             return True, 'ok'
-        ox = num(data.get('x'), -MAX_SHIFT, MAX_SHIFT, 'x offset')
-        oy = num(data.get('y'), -MAX_SHIFT, MAX_SHIFT, 'y offset')
-        if action in ('offset', 'move', 'test'):
+        name, key = data.get('file'), str(data.get('layer'))
+        kind, layers = layer_groups(etree.parse(source_path(name)).getroot())
+        if key not in layers:
+            return False, 'unknown layer'
+        sx, sy = swap_signs()      # entered the operator's way; kept and applied in page directions
+        ox = num(data.get('x'), -MAX_SHIFT, MAX_SHIFT, 'x offset') * sx or 0.0
+        oy = num(data.get('y'), -MAX_SHIFT, MAX_SHIFT, 'y offset') * sy or 0.0
+        if action in ('offset', 'move', 'draw'):
             with lock:
                 if state['busy'] or state['paused']:
                     return False, 'busy: offsets can only be changed while the plotter is idle.'
-                REG.setdefault(reg_id(name), {}).setdefault('offsets', {})[key] = [ox, oy]
+                REG[OFFSET_KEY] = [ox, oy]
                 reg_save()
         if action == 'offset':
             return True, 'ok'
-        if action == 'move':
-            return do_reg_move(name, key, ox, oy)
-        if action == 'test':
-            return do_reg_test(name, key, ox, oy)
+        if action in ('move', 'draw'):
+            return do_mark(name, key, ox, oy, action == 'draw')
     except ValueError as e:
         return False, str(e)
     return False, 'unknown action'

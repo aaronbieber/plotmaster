@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Move the pen-up head from where it stands to another page position, without homing.
+"""Move the head from where it stands to another page position without homing, optionally drawing there.
 
-  regmove.py [--fake] FROM_X FROM_Y TO_X TO_Y        (page mm, origin at the top-left home corner)
+  regmove.py [--fake] FROM_X FROM_Y TO_X TO_Y [--draw ARM] [--hover MM]     (page mm, origin at the home corner)
+
+--draw ARM   draw a cross with arms of ARM mm centered on TO, then return the head to TO.
+--hover MM   lower the pen to MM above the pen-down height, print `hovering`, and keep the port open until a line
+             (or end of file) arrives on stdin, or SIGTERM; then raise the pen and exit.
 
 Opening the port resets the board, which then thinks the head is at (0,0). The engine does its own
 bookkeeping in `pen.turtle` and `pen.phys` (inches) and clips every move to the page, so FROM is written there after
 connecting; the engine then sends the relative move TO - FROM. The caller (the web server) tracks where
-the head is: FROM must be right, or the pen lands somewhere else.
+the head is: FROM must be right, or the pen lands somewhere else. The reset also loses the pen height, which is why a
+lowered pen is raised again by this same process, before the port closes.
 
 --fake simulates the board in this process (the port is never opened); used to test the maths.
 Prints `net X Y` (sum of the G1G91 moves sent, mm) and `moved to X Y`.
 """
-import os, re, sys
+import os, re, signal, sys
 
 FAKE = sys.argv[1] == '--fake'
 a = sys.argv[2:] if FAKE else sys.argv[1:]
 fx, fy, tx, ty = map(float, a[:4])
+opt = dict(zip(a[4::2], map(float, a[5::2])))
+ARM, HOVER = opt.get('--draw'), opt.get('--hover')
 net = [0.0, 0.0]
 MOVE = re.compile(rb'G1G91X(-?[\d.]+)Y(-?[\d.]+)')
 
@@ -84,9 +91,30 @@ try:
     pen = ad._core.pen
     for o in (pen.turtle, pen.phys):           # the engine keeps two position records: set both (inches)
         o.xpos, o.ypos = fx / 25.4, fy / 25.4
+    if ARM:
+        for x0, y0, x1, y1 in ((tx - ARM, ty, tx + ARM, ty), (tx, ty - ARM, tx, ty + ARM)):
+            ad.moveto(x0, y0)
+            ad.pendown()
+            ad.lineto(x1, y1)
+            ad.penup()
     ad.moveto(tx, ty)                          # raises the pen, then moves
     ad.block()
     print('net %.3f %.3f' % tuple(net))
     print('moved to', tx, ty)
+    if HOVER is not None:
+        def stop(*_):
+            raise SystemExit(0)                # the finally below raises the pen
+        signal.signal(signal.SIGTERM, stop)
+        down = ad.options.pen_pos_down
+        ad.options.pen_pos_down = max(ad.options.pen_pos_up, down - HOVER)
+        try:
+            ad.pendown()
+            print('hovering', flush=True)
+            sys.stdin.readline()
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            ad.penup()
+            ad.block()
+            ad.options.pen_pos_down = down
 finally:
     ad.disconnect()

@@ -17,8 +17,8 @@ maker's, not reimplemented. Plotmaster adds the workflow around it:
 - **Tiling:** several copies of one drawing on a sheet, each layer gathered across all copies, so each pen is fitted once and
   the paper stays put.
 - **vpype** (optional): paths merged, simplified and reordered before plotting.
-- **Layer registration** for multi-pen pieces: an origin mark you drag into place, a per-layer x/y offset, *Move to mark*
-  (pen-up, no homing) and *Draw test mark* to line the next pen up with the first.
+- **Pen swap** alignment for multi-pen pieces: a mark you drag into place, a pen x/y offset, *Draw mark* and
+  *Move to mark* (no homing) to line the next pen up with the first.
 - **Notifications** by webhook (Home Assistant, ntfy, anything that takes JSON): layer or plot complete, plot failed or
   stalled, homing failed, progress milestones.
 - **Failure detection:** a watcher reports a USB reset or a stalled plot even when nobody has the page open.
@@ -30,7 +30,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
 [Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) · [Using it](#using-it) ·
-[Tiling and vpype](#tiling-and-vpype) · [Registration](#layer-registration) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Tiling and vpype](#tiling-and-vpype) · [Pen swap](#pen-swap) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
 [Moving an existing install](#moving-an-existing-install-to-this-package)
 
@@ -156,8 +156,8 @@ Tick **Enable tiling** (off by default) in the **Layout** panel to set columns, 
 With more than one place (or a turn) the copies are laid out on an A3 landscape sheet (420 x 297 mm), and layer 1 of
 every copy becomes one layer, and so on. Copies past the pen's reach are outlined in red and block the layer. The source
 SVG is never changed. Art outside every layer of a layered drawing would be plotted with every pen; the panel warns.
-With no gap, neighboring borders are drawn twice. Registration marks and offsets belong to the drawing **and** its
-layout, so changing the layout starts clean.
+With no gap, neighboring borders are drawn twice. The mark and pen offset belong to the plotter, not
+to a drawing or layout.
 
 **vpype** is found at `~/vpype/venv/bin/vpype`, in the engine environment or on `PATH` (`install.sh --vpype` installs
 it). **Settings, Drawing preparation** holds the path override, the commands (default
@@ -176,28 +176,40 @@ the preview shows them (the engine would otherwise turn or clip them).
 edges. Like the paper it is one setting for the plotter; the default is 0. (The X and Y margins under **Settings,
 Machine** are different: they are what the head cannot reach at the far ends.)
 
-## Layer registration
+## Pen swap
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
-land a little apart. Registration measures that and shifts a layer's coordinates to cancel it. Tolerance is about 1 mm;
+land a little apart. The **Pen swap** panel measures that and shifts the plot's coordinates to cancel it. Tolerance is about 1 mm;
 the method is by eye, so expect nothing finer.
 
-In the **Registration** panel, under the preview beside Layout:
-- **Place mark** drops a cross on the preview. Drag it to a clear spot inside the dashed reach line; it saves each time
-  you let go, and sticks to the layer you had selected (a ✛ shows on that row). That layer **plots the mark first**,
-  as a 10 mm cross, so it is on the paper with the first pen. Click again to finish placing. One mark per file.
-- **X and Y offset** (mm; x to the right, y down the page) is the amount *this layer* is shifted, saved per file and
-  layer. It moves the layer's art and its mark, in the preview, the reach check and the plot.
-- **Move to mark** moves the pen (up) to the mark plus the offset, from wherever the head is, **without homing**. Change
-  the numbers and press it again; use it for the coarse alignment: the pen should hover over the first pen's cross.
-- **Draw test mark** draws a smaller 6 mm cross at the same point with the pen now fitted. Compare it with the first pen's
-  cross, change the offset, draw again, until it covers it. The numbers are the layer's total shift, not a correction:
-  if the test mark lands 1.5 mm right of the origin mark, enter the old x minus 1.5.
+In the **Pen swap** panel, under the preview beside Layout:
+- **Place mark** puts a cross on the preview. Drag it anywhere the pen reaches; it does not have to be on the paper, so a
+  scrap sheet beside a full page works. It saves each time you let go. There is one mark for the plotter; it is not part
+  of any drawing or layer and is never plotted on its own.
+- **X and Y offset** (mm; x to the right, y down the page) describes the pen that is fitted. It moves **whatever is
+  plotted next**, any file and any layer, and the mark, until you change it. Set it back to 0 for your reference pen.
+- **Draw mark** draws a 10 mm cross at the mark plus the offset with the pen now fitted, then stops over its center with the pen **up**, ready for a pen swap
+  (the height you clamp a new pen at matters).
+- **Move to mark** moves to the mark plus the offset and lowers the pen to just above the paper. No homing.
 
-How it moves without homing: the server tracks the head position (home, a finished plot or a finished test mark leave
-it at 0, 0; a move leaves it at the target; an abort, a failure or a restart forget it, and the page asks for Home). The
-engine believes it is at 0, 0 whenever the board resets, so `tools/regmove.py` writes the tracked position into the
-engine's position records and asks for an absolute move; only the difference is sent. A plot or test mark first returns
-the head to the home corner (pen up), because the engine always plots from there.
+**Which way is positive.** X counts to the preview's right and Y down it. If you stand somewhere that makes this awkward,
+tick **Invert x** or **Invert y coordinate for pen swap** under **Settings, Pen swap**. With the home corner at your near
+right, inverting only X gives positive X to your right and positive Y away from you. The settings change how the offset
+is entered and shown, not what is plotted or where the mark is.
+
+While waiting, the pen is held about 2 mm above its down height (how far that is above the paper depends on how the pen
+is clamped). Pen up, Plot, Home or another pen swap button raises it first.
+
+To align a new pen: draw the mark with the first pen; fit the next pen and press **Move to mark**; adjust
+the offsets and move again until the tip is over the cross; then **Draw mark** to check. The numbers are the pen's total
+shift, not a correction: if the new cross lands 1.5 mm right of the first, enter the old x minus 1.5. With scrap paper,
+**Move to mark** first shows where the cross will land.
+
+How it moves without homing: the server tracks the head position (home and a finished plot leave it at 0, 0; a move or a
+drawn mark leaves it at the target; an abort, a failure or a restart forget it, and the page asks for Home). The engine
+believes it is at 0, 0 whenever the board resets, so `tools/regmove.py` writes the tracked position into the engine's
+position records and asks for an absolute move; only the difference is sent. A plot first returns the head to the home
+corner (pen up). The reset also loses the pen height, so the process that lowers the pen stays connected until it has
+raised it again.
 
 ## Notifications
 The gear in the top bar opens **Settings**. Its top part, **Machine**, holds the speeds and pen-lift values (below). The rest is a webhook address and toggles for the events. The page does not know what
@@ -207,7 +219,7 @@ receives it; it posts JSON.
 |---|---|---|
 | `complete` | on | A layer or plot finished: "Layer 1 done. Change the pen, then plot layer 2." (or "That was the last layer.") |
 | `failed` | on | The engine failed, the plotter stopped sending (20 s), the USB device reset or vanished, or a pause did not complete. Once per job. Cancel by you sends nothing. |
-| `homing` | off | Homing or a registration move or test mark failed. |
+| `homing` | off | Homing, a move to the mark or drawing the mark failed. |
 | `milestone` | off | A plot reaches 25, 50 and 75 %. |
 | `test` | always | The **Send test** button. |
 
@@ -247,7 +259,7 @@ own death or a power loss; poll `/api/status` from Home Assistant for that if it
 ## How it works
 - **Server:** `server/server.py`, a threaded standard-library HTTP server (no framework). The page is one file,
   `web/index.html`, read at start (so changing it needs a restart), and it polls `/api/status` every 1.5 s.
-- **Jobs:** to plot a layer, the server writes a copy of the SVG with the other layers hidden, shifted by the layer's
+- **Jobs:** to plot a layer, the server writes a copy of the SVG with the other layers hidden, shifted by the pen's
   offset, with the origin mark added first if this layer carries it. The engine is run on that copy:
   `idrawcli job.svg -o job.svg -f settings`. `-o` saves the progress in the job file so **Resume** (`-m res_plot`) can
   continue; **Pause** is SIGINT to the engine.
@@ -280,7 +292,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `GET /` , `/logo.svg` | The page, the logo |
 | `GET /api/status` | State: `busy` (`home`, `plot`, `abort`, `penup`, `move`, `test` or null), `homed`, `paused`, `pausing`, `msg`, `job`, `progress`, `eta`, `plot_time`, `est_total`, `alert`, `pos`, `port` |
 | `GET /api/files` | Drawings, newest first: `name`, `mtime`, `size`, `layers` |
-| `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the registration `mark`; the reach limits |
+| `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the pen swap `mark`; the reach limits |
 | `GET /api/estimate?file=` | Per layer: `status` (`queued`, `calculating`, `done`, `error`), `seconds`, lengths, lifts |
 | `POST /api/layout` `{file, rows, cols, copies, margin, gap, rotate, optimize}` or `{file, reset: true}` | Save a drawing's layout |
 | `POST /api/settings/vpype` `{vpype_path?, pipeline?}` | Try vpype |
@@ -288,8 +300,8 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
 | `POST /api/plot` `{file, layer}` | Plot a layer (needs Home; refused if blocked or busy) |
-| `POST /api/reg/mark` `{file, layer, x, y}` or `{..., remove: true}` | Place or remove the origin mark |
-| `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/test` `{file, layer, x, y}` | Save the layer offset; move to mark; draw the test mark (the last two save the offset first) |
+| `POST /api/reg/mark` `{x, y}` or `{remove: true}` | Place or remove the mark |
+| `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/draw` `{file, layer, x, y}` | Save the pen offset; move to the mark; draw the mark (the last two save the offset first) |
 | `POST /api/settings` `{url?, clear_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
 | `POST /api/settings/test` | Send a test message |
 
@@ -297,8 +309,8 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 Source (this folder): `server/server.py`, `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
 `regmove.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
 
-Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files, test mark), `layouts.json` (tiling per drawing), `prepared/` (tiled and optimized copies), `estimates.json` (cached
-estimates), `registration.json` (marks and offsets, per drawing file name), `settings.json` (webhook and saved machine values, mode 600), `engine-settings.py` and `engine-origin-settings.py` (generated for the engine; do not edit),
+Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files), `layouts.json` (tiling per drawing), `prepared/` (tiled and optimized copies), `estimates.json` (cached
+estimates), `registration.json` (the mark and the pen offset), `settings.json` (webhook and saved machine values, mode 600), `engine-settings.py` and `engine-origin-settings.py` (generated for the engine; do not edit),
 `plots.log` (one line per finished plot: time, file, layer, seconds, estimate), `notify.log`.
 
 Drawings stay where they are; Plotmaster never writes to the drawings folder.
@@ -306,7 +318,7 @@ Drawings stay where they are; Plotmaster never writes to the drawings folder.
 ## Tests
 `python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). It starts the
 real server against stand-in engine and vpype scripts and a fake webhook receiver and checks: limits and shifted
-bounds, marks and offsets, moves from the tracked position, the test mark, plotting with a shifted layer and the mark
+bounds, the mark and pen offset, moves from the tracked position, drawing the mark and hovering, plotting with an offset
 first, estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
 motion, the engine, or the page in a browser.
 
@@ -335,7 +347,7 @@ full, but treat it as a password.
 ## What is not verified
 - Models other than the iDrawHome A3 (the shipped limits and the 295 mm homing fix are that machine's).
 - The pen's reach at the left, top and bottom edges (only the right edge was measured, with a pen).
-- Registration accuracy below about 1 mm; the engine's step resolution was not measured.
+- Pen swap accuracy below about 1 mm; the engine's step resolution was not measured.
 - The time model on drawings with very long pen-up travel; it is fitted to three plots.
 - Whether a service restart in the middle of a plot kills it (it is assumed to: the plot is a child of the service).
 - The page in a browser other than the author's; it uses CSS `@property`, which needs a current Chrome, Edge, Safari or

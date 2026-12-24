@@ -27,7 +27,16 @@ def write(path, text, mode=None):
 
 
 write(ENG + '/venv/bin/idrawcli', '#!/bin/sh\necho "CLI $@" >> %s\n[ -e %s/failhome ] && { echo Error: nope; exit 1; }\necho ok\n' % (LOG, T), 0o755)
-write(TOOLS + '/regmove.py', 'import sys\nopen(%r, "a").write("REGMOVE %%s\\n" %% " ".join(sys.argv[1:]))\nprint("moved to")\n' % LOG)
+write(TOOLS + '/regmove.py', '''import sys
+def log(t):
+    open(%r, 'a').write(t + '\\n')
+log('REGMOVE ' + ' '.join(sys.argv[1:]))
+print('moved to')
+if '--hover' in sys.argv:
+    print('hovering', flush=True)
+    sys.stdin.readline()
+    log('RAISED')
+''' % LOG)
 write(TOOLS + '/estimate.py', 'import json\nprint(json.dumps({"down_m": 1.0, "up_m": 0.5, "lifts": 10, "engine_s": 5}))\n')
 write(TOOLS + '/plotrun.py', '''import sys, json, os, time
 a = sys.argv[1:]
@@ -132,8 +141,8 @@ try:
     check('logo served', b'<svg' in call('/logo.svg')[1])
     i = J('/api/layers?file=t.svg')[1]
     check('two layers, layer 2 within limits', len(i['layers']) == 2 and i['layers'][1]['ok'], i)
-    check('mark rejected near the edge', J('/api/reg/mark', {'file': 't.svg', 'layer': '1', 'x': 2, 'y': 150})[0] == 409)
-    J('/api/reg/mark', {'file': 't.svg', 'layer': '1', 'x': 200, 'y': 150})
+    check('mark rejected near the edge', J('/api/reg/mark', {'x': 2, 'y': 150})[0] == 409)
+    J('/api/reg/mark', {'x': 200, 'y': 150})
     check('move refused before homing', J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': 0, 'y': 0})[0] == 409)
     J('/api/home', {}); s = idle()
     check('homed at 0,0', s['homed'] and s['pos'] == [0.0, 0.0], s)
@@ -141,8 +150,29 @@ try:
     check('moved to mark + offset', s['pos'] == [201.5, 148.0], s['pos'])
     J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); s = idle()
     check('moved again from the tracked position', 'REGMOVE 201.500 148.000 199.000 153.000' in calls(), calls())
-    J('/api/reg/test', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); s = idle()
-    check('test mark: returned home first, then drew', 'REGMOVE 199.000 153.000 0 0' in calls() and 'test.svg' in calls() and s['pos'] == [0.0, 0.0])
+    check('pen left waiting, lowered in a live session', calls().count('RAISED') == 1, calls())
+    J('/api/reg/draw', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); s = idle()
+    check('draw: from where it is, ends over the center with the pen up', 'REGMOVE 199.000 153.000 199.000 153.000 --draw 5\n' in calls()
+          and s['pos'] == [199.0, 153.0] and s['homed'] and s['msg'].startswith('Mark drawn'), s)
+    check('previous hover was raised first, and drawing leaves none', calls().count('RAISED') == 2, calls())
+    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); idle()
+    J('/api/penup', {}); s = idle()
+    check('pen up lets go of the hover', calls().count('RAISED') == 3 and s['homed'] and s['msg'] == 'Pen raised.', s)
+    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); idle()
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    plain = open(DATA + '/jobs/job.svg').read()
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '2', 'x': 1, 'y': 1})   # entered with layer 2 selected
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    check('a new offset applies to a layer already plotted without one', 'translate(1.00000,1.00000)' not in plain
+          and 'translate(1.00000,1.00000)' in open(DATA + '/jobs/job.svg').read())
+    sv = J('/api/settings', {'swap': {'invert_x': True}})[1]
+    check('inverting x rewrites the number shown, not the plot', sv['swap'] == {'invert_x': True, 'invert_y': False}
+          and J('/api/layers?file=t.svg')[1]['offset'] == [-1.0, 1.0], sv)
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 3, 'y': 2})
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    check('entered +3 with x inverted plots 3 to the page left', 'translate(-3.00000,2.00000)' in open(DATA + '/jobs/job.svg').read())
+    J('/api/settings', {'swap': {'invert_x': False, 'invert_y': False}})
     J('/api/reg/offset', {'file': 't.svg', 'layer': '2', 'x': 50, 'y': 0})
     l2 = J('/api/layers?file=t.svg')[1]['layers'][1]
     check('shifted layer is blocked past the limit', not l2['ok'] and l2['bounds'][2] > 408, l2)
@@ -150,10 +180,12 @@ try:
     check('offset beyond 50 mm refused', J('/api/reg/offset', {'file': 't.svg', 'layer': '2', 'x': 99, 'y': 0})[0] == 409)
     J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': -1, 'y': 3})
     J('/api/reg/move', {'file': 't.svg', 'layer': '1', 'x': -1, 'y': 3}); idle()
+    before = calls().count('RAISED')
     J('/api/plot', {'file': 't.svg', 'layer': '1'}); s = idle()
+    check('plotting raises a waiting pen first', calls().count('RAISED') == before + 1, calls())
     job = open(DATA + '/jobs/job.svg').read()
     check('plot returned home first and the job is shifted', 'REGMOVE 199.000 153.000 0 0' in calls() and 'translate(-1.00000,3.00000)' in job)
-    check('origin mark is first in the job', job.index('M 195.0000') < job.index('inkscape:label="1"'))
+    check('the mark is never added to a layer', 'M 195.0000' not in job and J('/api/layers?file=t.svg')[1]['mark'] == {'x': 200, 'y': 150})
     check('plot finished, homed again', s['homed'] and s['pos'] == [0.0, 0.0] and s['msg'].startswith('Done'), s['msg'])
     est = J('/api/estimate?file=t.svg')[1]
     time.sleep(2); est = J('/api/estimate?file=t.svg')[1]
@@ -229,14 +261,14 @@ try:
     J('/api/home', {}); idle()
     i = J('/api/layers?file=c.svg')[1]
     check('untiled drawing keeps its page', i['page_w'] == 100 and not i['tiled'], i)
-    J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 2, 'y': 2})
+    J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0})
     lay = {'file': 'c.svg', 'tiling': True, 'rows': 2, 'cols': 3, 'copies': 5, 'margin': 5, 'gap': 3, 'rotate': False, 'optimize': False}
     check('layout saved', J('/api/layout', lay)[0] == 200)
     i = J('/api/layers?file=c.svg')[1]
     check('the sheet is the size of the A3 travel, with 5 copies', i['page_w'] == 430 and len(i['tiles']) == 5 and len(i['layers']) == 2, i)
     b = i['layers'][0]['bounds']
     check('layer 1 spans every copy', [round(v) for v in b] == [5, 5, 311, 128], b)
-    check('tiled layout has its own offsets', i['layers'][0]['offset'] == [0.0, 0.0], i['layers'][0])
+    check('the offset is the pen\'s: the same for every drawing and layout', i['offset'] == J('/api/layers?file=t.svg')[1]['offset'], i['offset'])
     pv = call('/api/preview?file=c.svg&layer=1')[1].decode()
     check('one group per layer, a tile per copy', pv.count('inkscape:label="1"') == 1 and pv.count('scale(0.5') == 10, pv[:400])
     J('/api/layout', dict(lay, tiling=False))
@@ -259,8 +291,8 @@ try:
     # the home margin moves untiled drawings too, and belongs to the plotter
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 4, 'gap': 3})
     b = J('/api/layers?file=c.svg')[1]['layers'][0]['bounds']
-    check('margin moves an untiled drawing', [round(v) for v in b] == [6, 6, 106, 66], b)   # 4 margin + 2 offset
-    check('margin applies to other drawings', J('/api/layers?file=t.svg')[1]['layers'][0]['bounds'][0] == 23)
+    check('margin moves an untiled drawing', [round(v) for v in b] == [4, 4, 104, 64], b)
+    check('margin applies to other drawings', J('/api/layers?file=t.svg')[1]['layers'][0]['bounds'][0] == 24)
     check('margin shows in the preview', 'translate(8.00000,8.00000)' in call('/api/preview?file=c.svg')[1].decode())
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     check('reset keeps the margin', J('/api/layers?file=c.svg')[1]['layout']['margin'] == 4)
@@ -272,7 +304,17 @@ try:
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
     i = J('/api/layers?file=c.svg')[1]
     check('art past the paper is blocked and said so', i['limits'] == {'x': 90, 'y': 200} and not i['layers'][0]['ok'] and 'the paper ends at 90.0' in i['layers'][0]['why'][0], i['layers'][0])
-    check('mark must sit on the paper', J('/api/reg/mark', {'file': 'c.svg', 'layer': '1', 'x': 100, 'y': 50})[0] == 409)
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 104, 'paper_h': 200})
+    J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 10, 'y': 0})
+    l1 = J('/api/layers?file=c.svg')[1]['layers'][0]
+    check('the paper is checked where the ink lands, not where the carriage goes', l1['ok'] and l1['bounds'][2] > 104, l1)
+    J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0})
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
+    check('mark may sit off the paper', J('/api/reg/mark', {'x': 100, 'y': 50})[0] == 200)
+    check('mark may not sit past the reach', J('/api/reg/mark', {'x': 406, 'y': 50})[0] == 409)
+    J('/api/home', {}); idle()
+    J('/api/reg/draw', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0}); s = idle()
+    check('mark draws off the paper', s['pos'] == [100.0, 50.0], s)
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
     i = J('/api/layers?file=c.svg')[1]
     check('portrait paper', i['limits'] == {'x': 105, 'y': 148} and i['layers'][0]['ok'], i['limits'])
@@ -316,7 +358,7 @@ src=$3; for a in "$@"; do dst=$a; done; cp "$src" "$dst"
     check('without vpype the sheet still tiles, with a warning', len(i['layers']) == 2 and not i['optimized'] and i['warnings'], i)
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     i = J('/api/layers?file=c.svg')[1]
-    check('reset restores the drawing and its offsets', i['page_w'] == 100 and i['layers'][0]['offset'] == [2.0, 2.0], i)
+    check('reset restores the drawing, not the pen offset', i['page_w'] == 100 and i['offset'] == [0.0, 0.0], i)
 finally:
     srv.terminate(); recv.shutdown(); shutil.rmtree(T, ignore_errors=True)
 print('\n%d check(s) failed' % len(fails) if fails else '\nall checks passed')
