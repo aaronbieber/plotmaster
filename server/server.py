@@ -1,0 +1,1205 @@
+#!/usr/bin/env python3
+"""Plotmaster: a web page and service that drives an iDraw (DrawCore) pen plotter through its `idrawcli` engine.
+
+Home, pick a drawing from a folder (a Samba share, say), preview and plot one layer at a time, pause, resume,
+cancel, layer registration across pen changes, time estimates and webhook notifications.
+Stdlib HTTP server; geometry via lxml + svgelements. Settings come from PLOTMASTER_* environment variables
+(see the README). LAN only, no login: anyone who can reach the page can move the plotter.
+"""
+import copy
+import glob
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from lxml import etree
+
+try:
+    from svgelements import Path as SEPath
+except Exception:  # path bounds are then skipped
+    SEPath = None
+
+def _env(name, default):
+    return os.environ.get(name, default)
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)                                   # the Plotmaster folder
+ENGINE = os.path.expanduser(_env('PLOTMASTER_ENGINE', '~/idraw'))      # holds venv/ with idrawcli (the maker's engine)
+BASE = ENGINE
+DRAW = os.path.expanduser(_env('PLOTMASTER_DRAWINGS', '~/drawings'))   # the folder the SVGs are dropped in
+WEB = os.path.expanduser(_env('PLOTMASTER_DATA', '~/.plotmaster'))     # jobs, caches, settings, logs
+JOBS = os.path.join(WEB, 'jobs')
+PY = ENGINE + '/venv/bin/python'
+CLI = ENGINE + '/venv/bin/idrawcli'
+# The engine reads generated copies in the data folder: the base file below plus the machine values saved in Settings.
+BASE_SETTINGS = os.path.expanduser(_env('PLOTMASTER_SETTINGS', os.path.join(ROOT, 'config', 'idrawcli-settings.py')))
+BASE_ORIGIN_SETTINGS = os.path.expanduser(_env('PLOTMASTER_ORIGIN_SETTINGS', os.path.join(ROOT, 'config', 'idrawcli-origin-settings.py')))
+SETTINGS = os.path.join(WEB, 'engine-settings.py')
+ORIGIN_SETTINGS = os.path.join(WEB, 'engine-origin-settings.py')
+PORT = int(_env('PLOTMASTER_PORT', _env('PLOTTER_PORT', '80')))
+MAX_X = float(_env('PLOTMASTER_MAX_X', '408'))   # mm: furthest the pen can go in x (pen overhang included)
+MAX_Y = float(_env('PLOTMASTER_MAX_Y', '295'))   # mm: furthest in y
+os.environ['PLOTMASTER_SETTINGS'] = SETTINGS      # the helper scripts read it too
+
+NS_I = 'http://www.inkscape.org/namespaces/inkscape'
+LAB = '{%s}label' % NS_I
+GM = '{%s}groupmode' % NS_I
+os.makedirs(JOBS, exist_ok=True)
+TOOLS = os.path.expanduser(_env('PLOTMASTER_TOOLS', os.path.join(ROOT, 'tools')))   # tests point this at stand-ins
+PLOTRUN = TOOLS + '/plotrun.py'          # runs idrawcli and counts the X/Y moves it sends (progress)
+PROG = os.path.join(JOBS, 'progress.json')
+PROG_TOTAL = os.path.join(JOBS, 'progress_total.json')
+STALL_S = 20                            # no moves sent for this long during a plot: warn
+TTY = _env('PLOTMASTER_TTY', '/dev/ttyACM0')
+ESTIMATE = TOOLS + '/estimate.py'
+EST_FILE = os.path.join(WEB, 'estimates.json')
+# time model fitted to two real runs (2026-12-21): pen-down length, pen-up length, pen lifts
+SEC_PER_M_DOWN = float(_env('PLOTMASTER_SEC_PER_M_DOWN', '31.0'))   # fitted on one machine; see the README
+SEC_PER_LIFT = float(_env('PLOTMASTER_SEC_PER_LIFT', '0.58'))
+REF_SPEED_DOWN = float(_env('PLOTMASTER_REF_SPEED_PENDOWN', '2000'))   # speed_pendown the 31.0 s/m was fitted at; other speeds scale it
+REGMOVE = TOOLS + '/regmove.py'          # pen-up move from the tracked head position to another, no homing
+REG_FILE = os.path.join(WEB, 'registration.json')
+MARK_ARM = 5.0                          # mm each way: the origin mark is a 10 mm cross
+TEST_ARM = 3.0                          # the test mark is a 6 mm cross, so it can sit inside the origin mark
+MAX_SHIFT = 50.0                        # mm: largest per-layer offset accepted
+SVGNS = '{http://www.w3.org/2000/svg}'
+CFG_FILE = os.path.join(WEB, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
+NOTIFY_LOG = os.path.join(WEB, 'notify.log')
+PAGE_URL = _env('PLOTMASTER_URL', '')    # link sent with notifications (the address you open the page at)
+MILESTONES = (0.25, 0.5, 0.75)
+
+lock = threading.RLock()
+state = {
+    'busy': None,        # 'home' | 'plot' | 'abort' | 'penup' | 'move' | 'test' | None
+    'paused': False,     # a plot was paused; the job file holds its progress
+    'pausing': False,    # a pause was requested, waiting for the engine to stop
+    'homed': False,
+    'msg': 'Not homed yet: press Home before plotting.',
+    'proc': None,
+    'started': None,
+    'job': None,
+    'tail': '',
+    'ran': 0,            # seconds spent plotting (pauses excluded)
+    'ptotal': 0.0,       # mm of X/Y moves in this run (from the simulated pre-run)
+    'pbase': 0.0,        # fraction already done before this run (after a pause)
+    'baseline': None,    # identity of the USB device node once moves start flowing
+    'last': None,        # (mm sent, time) to spot a stall
+    'pause_t': None,
+    'est': None,         # estimated total seconds of the running job (cached figure at its start)
+    'fail_sent': False,  # a failure notification went out for this job
+    'ms': set(),         # progress milestones already announced for this job
+    'pos': None,         # head position (x, y) in page mm while homed; (0, 0) is the home corner
+}
+
+
+# ---------------------------------------------------------------- geometry
+def to_mm(val, default_px=None):
+    if val is None:
+        return default_px
+    m = re.fullmatch(r'\s*([0-9.eE+-]+)\s*([a-z%]*)\s*', val)
+    if not m:
+        return default_px
+    n, u = float(m.group(1)), m.group(2)
+    f = {'mm': 1.0, 'cm': 10.0, 'in': 25.4, 'pt': 25.4 / 72, 'pc': 25.4 / 6, 'px': 25.4 / 96, '': 25.4 / 96}
+    return n * f.get(u, 25.4 / 96)
+
+
+def page_info(root):
+    """Return (width_mm, height_mm, scale mm per user unit)."""
+    vb = root.get('viewBox')
+    w = to_mm(root.get('width'))
+    h = to_mm(root.get('height'))
+    if vb:
+        v = [float(x) for x in re.split(r'[ ,]+', vb.strip())]
+        sx = (w / v[2]) if w else 25.4 / 96
+        sy = (h / v[3]) if h else sx
+        return (w or v[2] * sx), (h or v[3] * sy), sx
+    s = 25.4 / 96
+    return (w or 0), (h or 0), s
+
+
+def mat_mul(a, b):
+    return [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+            a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]
+
+
+def parse_tf(tf):
+    M = [1, 0, 0, 1, 0, 0]
+    for name, args in re.findall(r'(\w+)\(([^)]*)\)', tf or ''):
+        v = [float(x) for x in re.split(r'[ ,]+', args.strip()) if x]
+        if name == 'matrix' and len(v) == 6:
+            m = v
+        elif name == 'translate':
+            m = [1, 0, 0, 1, v[0], v[1] if len(v) > 1 else 0]
+        elif name == 'scale':
+            m = [v[0], 0, 0, v[-1], 0, 0]
+        elif name == 'rotate':
+            a = math.radians(v[0])
+            c, s = math.cos(a), math.sin(a)
+            m = [c, s, -s, c, 0, 0]
+            if len(v) == 3:
+                m = mat_mul(mat_mul([1, 0, 0, 1, v[1], v[2]], m), [1, 0, 0, 1, -v[1], -v[2]])
+        elif name == 'skewX':
+            m = [1, 0, math.tan(math.radians(v[0])), 1, 0, 0]
+        elif name == 'skewY':
+            m = [1, math.tan(math.radians(v[0])), 0, 1, 0, 0]
+        else:
+            continue
+        M = mat_mul(M, m)
+    return M
+
+
+def local_pts(e):
+    n = etree.QName(e).localname
+    f = lambda k, d=0.0: float(e.get(k, d) or d)  # noqa: E731
+    try:
+        if n in ('polygon', 'polyline'):
+            v = [float(x) for x in re.split(r'[ ,]+', e.get('points', '').strip()) if x]
+            return list(zip(v[0::2], v[1::2]))
+        if n == 'line':
+            return [(f('x1'), f('y1')), (f('x2'), f('y2'))]
+        if n == 'rect':
+            x, y, w, h = f('x'), f('y'), f('width'), f('height')
+            return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        if n == 'circle':
+            cx, cy, r = f('cx'), f('cy'), f('r')
+            return [(cx - r, cy - r), (cx + r, cy + r)]
+        if n == 'ellipse':
+            cx, cy, rx, ry = f('cx'), f('cy'), f('rx'), f('ry')
+            return [(cx - rx, cy - ry), (cx + rx, cy + ry)]
+        if n == 'path' and SEPath is not None:
+            b = SEPath(e.get('d', '')).bbox()
+            if b:
+                return [(b[0], b[1]), (b[2], b[3])]
+    except Exception:
+        return []
+    return []
+
+
+def hidden(e):
+    st = e.get('style') or ''
+    return 'display:none' in st.replace(' ', '') or e.get('display') == 'none'
+
+
+def bounds(root):
+    """Bounding box (mm) of the visible drawing geometry, or None."""
+    _, _, s = page_info(root)
+    pts = []
+
+    def walk(e, M):
+        if not isinstance(e.tag, str) or hidden(e):
+            return
+        n = etree.QName(e).localname
+        if n in ('defs', 'metadata', 'namedview', 'title', 'desc'):
+            return
+        M2 = mat_mul(M, parse_tf(e.get('transform')))
+        for x, y in local_pts(e):
+            pts.append(((M2[0] * x + M2[2] * y + M2[4]) * s, (M2[1] * x + M2[3] * y + M2[5]) * s))
+        for c in e:
+            walk(c, M2)
+
+    walk(root, [1, 0, 0, 1, 0, 0])
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+# ---------------------------------------------------------------- layers
+def layer_groups(root):
+    """('label'|'inkscape'|'none', {key: [groups]}) in display order."""
+    nums = [g for g in root.iter('{*}g') if re.fullmatch(r'\d+', g.get(LAB) or '')]
+    if nums:
+        d = {}
+        for g in nums:
+            d.setdefault(g.get(LAB), []).append(g)
+        return 'label', dict(sorted(d.items(), key=lambda kv: int(kv[0])))
+    ink = [g for g in root.iter('{*}g')
+           if g.get(GM) == 'layer' and 'page bounds' not in (g.get(LAB) or '').lower()]
+    if ink:
+        return 'inkscape', {(g.get('id') or str(i)): [g] for i, g in enumerate(ink)}
+    return 'none', {'all': []}
+
+
+def set_hidden(g, hide):
+    st = [p for p in (g.get('style') or '').split(';') if p.strip() and not p.strip().replace(' ', '').startswith('display:')]
+    if hide:
+        st.append('display:none')
+    else:
+        st.append('display:inline')
+    g.set('style', ';'.join(st))
+
+
+def layer_svg(path, key):
+    """Parse the file and return the root with only layer `key` visible."""
+    tree = etree.parse(path)
+    root = tree.getroot()
+    kind, layers = layer_groups(root)
+    if kind != 'none':
+        if key not in layers:
+            raise KeyError(key)
+        for k, gs in layers.items():
+            for g in gs:
+                set_hidden(g, k != key)
+    return root
+
+
+def safe_file(name):
+    name = os.path.basename(name or '')
+    p = os.path.join(DRAW, name)
+    if not name.lower().endswith('.svg') or not os.path.isfile(p):
+        raise FileNotFoundError(name)
+    return p
+
+
+_layer_cache = {}
+
+
+def layer_count(path, mtime):
+    k = (path, mtime)
+    if k not in _layer_cache:
+        try:
+            kind, layers = layer_groups(etree.parse(path).getroot())
+            _layer_cache[k] = len(layers) if kind != 'none' else 1
+        except Exception:  # noqa: BLE001
+            _layer_cache[k] = None
+    return _layer_cache[k]
+
+
+def info_for(name):
+    p = safe_file(name)
+    root = etree.parse(p).getroot()
+    w, h, _ = page_info(root)
+    kind, layers = layer_groups(root)
+    out = []
+    for key, gs in layers.items():
+        r2 = job_root(name, key)
+        b = bounds(r2)
+        ok = True
+        why = []
+        if b is None:
+            ok = False
+            why.append('no visible geometry')
+        else:
+            if b[2] > MAX_X:
+                ok = False
+                why.append('reaches x=%.0f mm (limit %.0f)' % (b[2], MAX_X))
+            if b[3] > MAX_Y:
+                ok = False
+                why.append('reaches y=%.0f mm (limit %.0f)' % (b[3], MAX_Y))
+            if b[0] < 0 or b[1] < 0:
+                ok = False
+                why.append('goes above or left of the page origin')
+        out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
+                    'bounds': b, 'ok': ok, 'why': why, 'offset': list(reg_offset(name, key))})
+    return {'file': name, 'page_w': w, 'page_h': h, 'kind': kind, 'layers': out,
+            'limits': {'x': MAX_X, 'y': MAX_Y}, 'mark': reg_mark(name)}
+
+
+# ---------------------------------------------------------------- notifications
+# A webhook the page posts JSON to (Home Assistant, in our setup). The page does not know what receives it.
+# Events: complete (layer or plot done), failed (plot failed or stalled), homing (homing or a move failed),
+# milestone (25, 50, 75 %), test (always sent). Sent from a thread with a short timeout, never blocking a plot.
+CFG = {'url': '', 'events': {'complete': True, 'failed': True, 'homing': False, 'milestone': False}, 'machine': {}}
+NOTE_LAST = {}
+_test_t = [0.0]
+
+
+# ---------------------------------------------------------------- machine settings (speeds, pen lift)
+# key: (lowest, highest) accepted. The limits are sanity checks chosen here, not the engine's own limits.
+MACHINE = {'speed_pendown': (50, 20000), 'speed_penup': (50, 20000), 'accel': (1, 500),
+           'pen_pos_up': (0, 100), 'pen_pos_down': (0, 100),
+           'pen_rate_raise': (50, 20000), 'pen_rate_lower': (50, 20000),
+           'pen_delay_down': (0, 5000), 'pen_delay_up': (0, 5000)}
+MEFF = {}          # effective values (base file plus saved overrides); the time estimate reads it
+
+
+def machine_base():
+    ns = {}
+    exec(open(BASE_SETTINGS).read(), {}, ns)
+    return {k: ns[k] for k in MACHINE if isinstance(ns.get(k), (int, float))}
+
+
+def _num(v):
+    return repr(int(v)) if float(v) == int(v) else repr(float(v))
+
+
+def machine_apply():
+    """Write the two engine settings files: the base file plus one line per saved override, and refresh MEFF."""
+    base = machine_base()
+    MEFF.clear()
+    MEFF.update(base)
+    MEFF.update(CFG['machine'])
+    extra = '\n# --- saved in Plotmaster Settings (overrides the lines above) ---\n' + ''.join(
+        '%s = %s\n' % (k, _num(v)) for k, v in CFG['machine'].items())
+    os.makedirs(WEB, exist_ok=True)
+    for src, dst in ((BASE_SETTINGS, SETTINGS), (BASE_ORIGIN_SETTINGS, ORIGIN_SETTINGS)):
+        tmp = dst + '.tmp'
+        with open(tmp, 'w') as f:
+            f.write(open(src).read().rstrip('\n') + '\n' + (extra if CFG['machine'] else ''))
+        os.replace(tmp, dst)
+
+
+def cfg_load():
+    d = read_json(CFG_FILE)
+    if isinstance(d, dict):
+        CFG['url'] = d.get('url') or ''
+        CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
+        for k, v in (d.get('machine') or {}).items():
+            if k in MACHINE and isinstance(v, (int, float)) and not isinstance(v, bool) and MACHINE[k][0] <= v <= MACHINE[k][1]:
+                CFG['machine'][k] = v
+
+
+def cfg_save():
+    tmp = CFG_FILE + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(CFG, f)
+    os.replace(tmp, CFG_FILE)
+
+
+def mask_url(u):
+    """scheme://host/path with the last path segment (the webhook id) hidden except its last 4 characters."""
+    try:
+        pu = urlparse(u)
+        parts = pu.path.split('/')
+        if parts and parts[-1]:
+            parts[-1] = '••••' + parts[-1][-4:]
+        return '%s://%s%s' % (pu.scheme, pu.netloc, '/'.join(parts))
+    except Exception:  # noqa: BLE001
+        return '••••'
+
+
+def note_send(event, title, message, extra, url):
+    body = {'event': event, 'title': title, 'message': message, 'source': 'plotmaster'}
+    if PAGE_URL:
+        body['link'] = PAGE_URL
+    body.update(extra)
+    try:
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(req, timeout=5) as r:
+            ok, detail = 200 <= r.status < 300, 'HTTP %d' % r.status
+    except urllib.error.HTTPError as e:
+        ok, detail = False, 'HTTP %d' % e.code
+    except urllib.error.URLError as e:
+        ok, detail = False, str(e.reason)[:80]
+    except Exception as e:  # noqa: BLE001
+        ok, detail = False, type(e).__name__
+    with lock:
+        NOTE_LAST.update(t=time.time(), event=event, ok=ok, detail=detail)
+    try:
+        with open(NOTIFY_LOG, 'a') as f:    # the URL is never written here
+            f.write('%s\t%s\t%s\t%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), event, 'ok' if ok else 'FAILED', detail))
+    except OSError:
+        pass
+    return ok, detail
+
+
+def notify(event, title, message, **extra):
+    with lock:
+        url = CFG['url']
+        on = CFG['events'].get(event, False)
+    if not url or not on:
+        return
+    threading.Thread(target=note_send, args=(event, title, message, extra, url), daemon=True).start()
+
+
+def notify_fail(kind, text):
+    """A plot failure is announced once per job; a homing or move failure each time."""
+    with lock:
+        if kind == 'plot':
+            if state['fail_sent']:
+                return
+            state['fail_sent'] = True
+        j = state.get('job') or {}
+    if kind == 'plot':
+        notify('failed', 'Plotmaster: plot failed', text, file=j.get('file'), layer=j.get('layer'))
+    else:
+        notify('homing', 'Plotmaster: %s failed' % ('homing' if kind == 'home' else 'move'), text)
+
+
+def notify_complete(name, key):
+    try:
+        kind, layers = layer_groups(etree.parse(safe_file(name)).getroot())
+        keys = list(layers)
+        nxt = keys[keys.index(key) + 1] if key in keys and keys.index(key) + 1 < len(keys) else None
+    except Exception:  # noqa: BLE001
+        kind, nxt = 'none', None
+    secs = int(state.get('ran', 0))
+    t = ('%d:%02d:%02d' % (secs // 3600, secs % 3600 // 60, secs % 60)) if secs >= 3600 else '%d:%02d' % (secs // 60, secs % 60)
+    if kind == 'none':
+        title, msg = 'Plotmaster: plot complete', '%s is done. Plot time %s.' % (name, t)
+    elif nxt is not None:
+        title, msg = 'Plotmaster: layer %s done' % key, '%s, layer %s is done (plot time %s). Change the pen, then plot layer %s.' % (name, key, t, nxt)
+    else:
+        title, msg = 'Plotmaster: plot complete', '%s, layer %s is done (plot time %s). That was the last layer.' % (name, key, t)
+    notify('complete', title, msg, file=name, layer=key, next_layer=nxt, plot_seconds=secs, estimate_seconds=state.get('est'))
+
+
+def monitor():
+    """Watches a running plot even when nobody has the page open: stalls and resets, and milestones."""
+    while True:
+        time.sleep(5)
+        try:
+            s = status()
+            if state['busy'] == 'plot':
+                if s['alert']:
+                    notify_fail('plot', s['alert'])
+                pr = s.get('progress')
+                if pr:
+                    for m in MILESTONES:
+                        if pr['frac'] >= m and m not in state['ms']:
+                            state['ms'].add(m)
+                            j = s.get('job') or {}
+                            left = (' About %s left.' % ('%d:%02d' % (s['eta'] // 60, s['eta'] % 60))) if s.get('eta') is not None else ''
+                            notify('milestone', 'Plotmaster: %d%%' % round(m * 100), '%s, layer %s is %d%% plotted.%s' % (j.get('file'), j.get('layer'), round(m * 100), left),
+                                   file=j.get('file'), layer=j.get('layer'), percent=round(m * 100))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def settings_view():
+    base = machine_base()
+    with lock:
+        return {'url_set': bool(CFG['url']), 'url_masked': mask_url(CFG['url']) if CFG['url'] else '',
+                'events': dict(CFG['events']), 'last': dict(NOTE_LAST) or None,
+                'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
+                            for k in MACHINE}}
+
+
+def settings_post(data):
+    with lock:
+        if data.get('clear_url'):
+            CFG['url'] = ''
+        u = (data.get('url') or '').strip()
+        if u:
+            pu = urlparse(u)
+            if pu.scheme not in ('http', 'https') or not pu.netloc:
+                return False, 'The webhook address must start with http:// or https://'
+            CFG['url'] = u
+        for k, v in (data.get('events') or {}).items():
+            if k in CFG['events']:
+                CFG['events'][k] = bool(v)
+        mach, reset = data.get('machine'), data.get('machine_reset')
+        if mach or reset:
+            if state['busy'] or state['paused']:
+                return False, 'Machine settings can only change while the plotter is idle (nothing running or paused).'
+            new = {}
+            if not reset:
+                base = machine_base()
+                for k, v in (mach or {}).items():
+                    if k not in MACHINE:
+                        return False, 'Unknown setting: %s' % k
+                    try:
+                        v = float(v)
+                    except (TypeError, ValueError):
+                        return False, '%s must be a number' % k
+                    if not (MACHINE[k][0] <= v <= MACHINE[k][1]):
+                        return False, '%s must be between %g and %g' % (k, MACHINE[k][0], MACHINE[k][1])
+                    if v != base.get(k):
+                        new[k] = int(v) if v == int(v) else v
+            CFG['machine'] = new
+            machine_apply()
+        cfg_save()
+    return True, 'saved'
+
+
+def settings_test():
+    with lock:
+        url = CFG['url']
+        if not url:
+            return False, 'No webhook address saved yet.'
+        if time.time() - _test_t[0] < 3:
+            return False, 'Wait a few seconds between tests.'
+        _test_t[0] = time.time()
+    ok, detail = note_send('test', 'Plotmaster: test', 'This is a test message from the plotter page.', {}, url)
+    return ok, ('Sent (%s). Home Assistant answers 200 even for an unknown webhook, so check your phone.' % detail) if ok else 'Failed: %s' % detail
+
+
+# ---------------------------------------------------------------- registration
+# Per file: one origin mark (a cross at page x, y that is plotted with one chosen layer) and, per layer, an
+# x/y offset (mm) that shifts all of that layer's coordinates, to line up layers drawn with different pens.
+REG = {}
+
+
+def reg_load():
+    d = read_json(REG_FILE)
+    if isinstance(d, dict):
+        REG.update(d)
+
+
+def reg_save():
+    tmp = REG_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(REG, f)
+    os.replace(tmp, REG_FILE)
+
+
+def reg_offset(name, key):
+    o = REG.get(name, {}).get('offsets', {}).get(str(key))
+    return (float(o[0]), float(o[1])) if o else (0.0, 0.0)
+
+
+def reg_mark(name):
+    return REG.get(name, {}).get('mark')
+
+
+def num(v, lo, hi, what):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        raise ValueError('%s is not a number' % what)
+    if not math.isfinite(v) or v < lo or v > hi:
+        raise ValueError('%s must be between %g and %g' % (what, lo, hi))
+    return round(v, 2)
+
+
+def shift_layer(root, kind, layers, key, dx, dy):
+    """Translate everything in layer `key` by (dx, dy) mm, through the layer groups' transforms."""
+    if not (dx or dy):
+        return
+    s = page_info(root)[2]
+    t = 'translate(%.5f,%.5f)' % (dx / s, dy / s)
+    if kind == 'none':
+        g = etree.Element(SVGNS + 'g')
+        g.set('transform', t)
+        for c in list(root):
+            if isinstance(c.tag, str) and etree.QName(c).localname not in ('defs', 'metadata', 'namedview', 'title', 'desc'):
+                g.append(c)
+        root.append(g)
+    else:
+        for g in layers[key]:
+            g.set('transform', (t + ' ' + (g.get('transform') or '')).strip())
+
+
+def add_cross(root, x, y, arm, off=(0.0, 0.0)):
+    """Append a plus-shaped mark centred at page (x, y) mm, shifted by off."""
+    s = page_info(root)[2]
+    g = etree.SubElement(root, SVGNS + 'g')
+    g.set('transform', 'translate(%.5f,%.5f)' % (off[0] / s, off[1] / s))
+    p = etree.SubElement(g, SVGNS + 'path')
+    a, cx, cy = arm / s, x / s, y / s
+    p.set('d', 'M %.4f %.4f L %.4f %.4f M %.4f %.4f L %.4f %.4f' % (cx - a, cy, cx + a, cy, cx, cy - a, cx, cy + a))
+    p.set('style', 'fill:none;stroke:#000000;stroke-width:%.4f' % (0.3 / s))
+
+
+def job_root(name, key):
+    """The layer as it will be plotted: shifted by its offset, plus the origin mark if this layer carries it."""
+    root = layer_svg(safe_file(name), key)
+    kind, layers = layer_groups(root)
+    off = reg_offset(name, key)
+    shift_layer(root, kind, layers, key, off[0], off[1])
+    m = reg_mark(name)
+    if m and str(m['layer']) == str(key):
+        add_cross(root, m['x'], m['y'], MARK_ARM, off)
+        root.insert(0, root[-1])        # first in the document, so it is plotted before the layer
+    return root
+
+
+def test_svg(name, x, y):
+    """A page-sized SVG holding only the small test cross at page (x, y) mm."""
+    src = etree.parse(safe_file(name)).getroot()
+    root = etree.Element(src.tag, nsmap=src.nsmap)
+    for a in ('width', 'height', 'viewBox'):
+        if src.get(a):
+            root.set(a, src.get(a))
+    add_cross(root, x, y, TEST_ARM)
+    path = os.path.join(JOBS, 'test.svg')
+    etree.ElementTree(root).write(path)
+    return path
+
+
+# ---------------------------------------------------------------- time estimate
+# Per file+layer the engine's preview gives pen-down length, pen-up length and pen lifts. That takes seconds
+# (longer for big layers), so it runs in a background thread, only while the plotter is idle, and is cached.
+est_cv = threading.Condition(lock)
+est_queue = []        # keys waiting: (name, mtime, layer)
+est_running = [None]
+EST = {}
+
+
+def est_key(name, mtime, layer):
+    return '%s|%d|%s' % (name, mtime, layer)
+
+
+def est_seconds(e):
+    # pen-down time scales with 1/speed (inference: accelerating at corners may make it less than proportional);
+    # the lift time is not rescaled when pen rates or delays change
+    sd, su = MEFF.get('speed_pendown', REF_SPEED_DOWN), MEFF.get('speed_penup', 8000.0)
+    return e['down_m'] * SEC_PER_M_DOWN * REF_SPEED_DOWN / sd + e['lifts'] * SEC_PER_LIFT + e['up_m'] * 1000.0 / (su / 60.0)
+
+
+def est_load():
+    try:
+        with open(EST_FILE) as f:
+            EST.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+
+
+def est_save():
+    tmp = EST_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump({k: v for k, v in EST.items() if 'error' not in v}, f)   # failures are not kept
+    os.replace(tmp, EST_FILE)
+
+
+def est_worker():
+    while True:
+        with est_cv:
+            while not est_queue:
+                est_cv.wait()
+            if state['busy']:            # never run next to a plot, a homing or an abort
+                item = None
+            else:
+                item = est_queue[0]
+                est_running[0] = item
+        if item is None:
+            time.sleep(2)
+            continue
+        name, mtime, layer = item
+        k = est_key(*item)
+        try:
+            root = layer_svg(safe_file(name), layer)
+            tmp = os.path.join(JOBS, 'estimate_tmp.svg')
+            etree.ElementTree(root).write(tmp)
+            out = subprocess.run(['nice', '-n', '19', PY, ESTIMATE, tmp, SETTINGS], cwd=BASE, capture_output=True,
+                                 text=True, timeout=900).stdout
+            line = [l for l in out.splitlines() if l.startswith('{')][-1]
+            res = json.loads(line)
+        except Exception as e:  # noqa: BLE001
+            res = {'error': str(e)[:200], 't': time.time()}
+        with est_cv:
+            EST[k] = res
+            if est_queue and est_queue[0] == item:
+                est_queue.pop(0)
+            est_running[0] = None
+        try:
+            est_save()
+        except OSError:
+            pass
+
+
+def est_request(name):
+    """Queue every layer of a file that has no cached figure; return the status of each layer."""
+    p = safe_file(name)
+    mtime = int(os.path.getmtime(p))
+    kind, layers = layer_groups(etree.parse(p).getroot())
+    out = {}
+    with est_cv:
+        for key in layers:
+            item = (name, mtime, key)
+            e = EST.get(est_key(*item))
+            if e and 'error' in e and time.time() - e.get('t', 0) > 60:   # a failure is retried after a minute
+                del EST[est_key(*item)]
+                e = None
+            if e and 'error' not in e:
+                out[key] = {'status': 'done', 'seconds': int(est_seconds(e)), 'down_m': round(e['down_m'], 3),
+                            'up_m': round(e['up_m'], 3), 'lifts': e['lifts']}
+            elif e:
+                out[key] = {'status': 'error', 'error': e['error']}
+            else:
+                if item not in est_queue:
+                    est_queue.append(item)
+                    est_cv.notify()
+                out[key] = {'status': 'calculating' if est_running[0] == item else 'queued'}
+    return out
+
+
+# ---------------------------------------------------------------- machine
+def set_state(**kw):
+    with lock:
+        state.update(kw)
+
+
+def done_msg(name, key):
+    secs = int(state.get('ran', 0))
+    t = ('%d:%02d:%02d' % (secs // 3600, secs % 3600 // 60, secs % 60)) if secs >= 3600 else '%d:%02d' % (secs // 60, secs % 60)
+    try:
+        with open(os.path.join(WEB, 'plots.log'), 'a') as f:
+            f.write('%s\t%s\t%s\t%d s\test %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), name, key, secs,
+                                                    ('%d s' % state['est']) if state.get('est') else '-'))
+    except OSError:
+        pass
+    return 'Done: %s, layer %s, plot time %s. The head is back at home. Change the pen, then plot the next layer.' % (name, key, t)
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def sent_mm():
+    d = read_json(PROG)
+    return d['done'] if d else 0.0
+
+
+def overall():
+    """Fraction of the whole job sent so far (0..1): path completion by length."""
+    tot = state['ptotal']
+    part = min(1.0, sent_mm() / tot) if tot > 0 else 0.0
+    return state['pbase'] + (1 - state['pbase']) * part
+
+
+def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=None, pre=None, pre_msg=None):
+    def worker():
+        try:
+            if pre:    # first bring the head back to the home corner (pen up, relative move, no homing)
+                set_state(msg=pre_msg or 'Returning the head to the home corner…')
+                p00 = subprocess.Popen(pre, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+                set_state(proc=p00)
+                out00, _ = p00.communicate()
+                with lock:
+                    if state['busy'] != kind:   # aborted meanwhile
+                        return
+                    if p00.returncode != 0 or 'rror' in (out00 or ''):
+                        state.update(busy=None, homed=False, proc=None, tail=(out00 or '')[-600:],
+                                     msg='%s: could not return the head to the home corner. Re-home before plotting.' % fail_msg)
+                        notify_fail(kind, state['msg'])
+                        return
+                    state['pos'] = (0.0, 0.0)
+            if prep:   # simulated run with no port: measures the job's total length
+                set_state(msg='Preparing the plot (measuring its length)…')
+                p0 = subprocess.Popen(prep, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+                set_state(proc=p0)
+                out0, _ = p0.communicate()
+                tot = read_json(PROG_TOTAL)
+                with lock:
+                    if state['busy'] != kind:   # aborted meanwhile
+                        return
+                    if p0.returncode != 0 or not tot or not tot.get('final'):
+                        state.update(busy=None, homed=False, proc=None, tail=(out0 or '')[-600:],
+                                     msg='%s: could not prepare the plot. Re-home before plotting.' % fail_msg)
+                        notify_fail(kind, state['msg'])
+                        return
+                    state.update(ptotal=float(tot['done']), started=time.time(), baseline=None, last=None,
+                                 msg=run_msg or state['msg'])
+                try:
+                    os.remove(PROG)
+                except OSError:
+                    pass
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+            set_state(proc=p)
+            out, _ = p.communicate()
+            if kind == 'plot':
+                with lock:
+                    state['ran'] = state.get('ran', 0) + (time.time() - (state['started'] or time.time()))
+            tail = (out or '')[-600:]
+            with lock:
+                if state['busy'] != kind:   # aborted meanwhile
+                    return
+                if kind == 'plot' and state['pausing']:
+                    state.update(pbase=overall(), busy=None, pausing=False, paused=True, proc=None, homed=False, tail=tail,
+                                 msg='Paused. Press Resume to continue (do not move the head by hand), or Abort to give up.')
+                    return
+                if p.returncode == 0 and 'rror' not in tail:
+                    if on_ok:
+                        on_ok()
+                else:
+                    state.update(busy=None, homed=False, proc=None, tail=tail,
+                                 msg='%s (exit %s). Re-home before plotting.' % (fail_msg, p.returncode))
+                    notify_fail(kind, state['msg'])
+        except Exception as e:  # noqa: BLE001
+            set_state(busy=None, homed=False, proc=None, msg='%s: %s' % (fail_msg, e))
+            notify_fail(kind, state['msg'])
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def plot_ok(name, key):
+    state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0), msg=done_msg(name, key))
+    notify_complete(name, key)
+
+
+def do_home():
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        if state['paused']:
+            return False, 'A plot is paused: Resume it, or Abort first.'
+        state.update(busy='home', started=time.time(), msg='Homing…', homed=False, tail='', job=None)
+    run_machine('home', [CLI, '-m', 'manual', '-M', 'machine_origin', '-f', ORIGIN_SETTINGS],
+                on_ok=lambda: state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0), msg='Homed. Ready to plot.'),
+                fail_msg='Homing failed')
+    return True, 'homing'
+
+
+def do_plot(name, key, override=False):
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        if state['paused']:
+            return False, 'A plot is paused: Resume it, or Abort first.'
+        if not state['homed']:
+            return False, 'Home the head first.'
+    info = info_for(name)
+    lay = next((l for l in info['layers'] if l['key'] == key), None)
+    if lay is None:
+        return False, 'unknown layer'
+    if not lay['ok']:
+        return False, 'Blocked: ' + '; '.join(lay['why'])
+    root = job_root(name, key)
+    job = os.path.join(JOBS, 'job.svg')
+    etree.ElementTree(root).write(job)
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        if est_running[0]:
+            return False, 'Still calculating a time estimate (a few seconds): try again in a moment.'
+        e = EST.get(est_key(name, int(os.path.getmtime(safe_file(name))), key))
+        state['est'] = int(est_seconds(e)) if e and 'error' not in e else None
+        state.update(busy='plot', started=time.time(), ran=0, homed=False, tail='', ptotal=0.0, pbase=0.0,
+                     baseline=None, last=None, pause_t=None, fail_sent=False, ms=set(), job={'file': name, 'layer': key},
+                     msg='Preparing the plot…')
+    for f in (PROG, PROG_TOTAL):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    run_machine('plot', [PY, PLOTRUN, PROG, job, '-o', job, '--quiet', '-f', SETTINGS],
+                pre=back_to_origin(),
+                prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '--quiet', '-f', SETTINGS],
+                run_msg='Plotting %s, layer %s…' % (name, key),
+                on_ok=lambda: plot_ok(name, key),
+                fail_msg='Plot failed')
+    return True, 'plotting'
+
+
+def back_to_origin():
+    """argv that moves the head from its tracked position to the home corner, or None if it is already there."""
+    pos = state['pos']
+    if pos is None or (abs(pos[0]) < 0.01 and abs(pos[1]) < 0.01):
+        return None
+    return [PY, REGMOVE, '%.3f' % pos[0], '%.3f' % pos[1], '0', '0']
+
+
+def reg_check():
+    with lock:
+        if state['busy']:
+            return 'busy: %s' % state['busy']
+        if state['paused']:
+            return 'A plot is paused: Resume it, or Abort first.'
+        if not state['homed'] or state['pos'] is None:
+            return 'Home the head first.'
+    return None
+
+
+def do_reg_move(name, key, ox, oy):
+    """Pen-up move to the origin mark + the entered offset, from wherever the head is (no homing)."""
+    m = reg_mark(name)
+    if not m:
+        return False, 'Place the mark first.'
+    tx, ty = m['x'] + ox, m['y'] + oy
+    if not (0 <= tx <= MAX_X and 0 <= ty <= MAX_Y):
+        return False, 'That position (x %.1f, y %.1f) is outside the reach of the pen.' % (tx, ty)
+    err = reg_check()
+    if err:
+        return False, err
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        fx, fy = state['pos']
+        state.update(busy='move', started=time.time(), msg='Moving to the mark (x %.1f, y %.1f)…' % (tx, ty), tail='', job=None)
+    run_machine('move', [PY, REGMOVE, '%.3f' % fx, '%.3f' % fy, '%.3f' % tx, '%.3f' % ty],
+                on_ok=lambda: state.update(busy=None, proc=None, pos=(tx, ty),
+                                           msg='The pen is at x %.1f, y %.1f: the mark plus your offset (%.1f, %.1f), pen up.' % (tx, ty, ox, oy)),
+                fail_msg='Move failed')
+    return True, 'moving'
+
+
+def do_reg_test(name, key, ox, oy):
+    """Draw the small test cross where the origin mark + offset is, with the pen that is fitted now."""
+    m = reg_mark(name)
+    if not m:
+        return False, 'Place the mark first.'
+    tx, ty = m['x'] + ox, m['y'] + oy
+    if not (TEST_ARM <= tx <= MAX_X - TEST_ARM and TEST_ARM <= ty <= MAX_Y - TEST_ARM):
+        return False, 'That position (x %.1f, y %.1f) is too near or beyond the edge of the reach.' % (tx, ty)
+    err = reg_check()
+    if err:
+        return False, err
+    job = test_svg(name, tx, ty)
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        state.update(busy='test', started=time.time(), msg='Drawing the test mark at x %.1f, y %.1f…' % (tx, ty), tail='', job=None)
+        pre = back_to_origin()
+    run_machine('test', [CLI, job, '--quiet', '-f', SETTINGS], pre=pre,
+                on_ok=lambda: state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0),
+                                           msg='Test mark drawn at x %.1f, y %.1f (offset %.1f, %.1f). The head is back at home. Compare it with the origin mark.' % (tx, ty, ox, oy)),
+                fail_msg='Test mark failed')
+    return True, 'drawing'
+
+
+def do_pause():
+    with lock:
+        p = state['proc']
+        if state['busy'] != 'plot' or p is None or p.poll() is not None:
+            return False, 'Nothing is plotting.'
+        state.update(pausing=True, pause_t=time.time(), msg='Pausing… (the head stops after the current move)')
+    p.send_signal(signal.SIGINT)   # the engine turns Ctrl-C into a pause and saves its progress in the job file
+    return True, 'pausing'
+
+
+def do_resume():
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        if not state['paused']:
+            return False, 'No paused plot.'
+        job = os.path.join(JOBS, 'job.svg')
+        j = state['job'] or {}
+        state.update(busy='plot', started=time.time(), paused=False, pausing=False, homed=False, tail='',
+                     ptotal=0.0, baseline=None, last=None, pause_t=None, fail_sent=False,
+                     ms={m for m in MILESTONES if m <= state['pbase']}, msg='Preparing to resume…')
+    for f in (PROG, PROG_TOTAL):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    run_machine('plot', [PY, PLOTRUN, PROG, job, '-m', 'res_plot', '-o', job, '--quiet', '-f', SETTINGS],
+                prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '-m', 'res_plot', '--quiet', '-f', SETTINGS],
+                run_msg='Resuming %s, layer %s…' % (j.get('file'), j.get('layer')),
+                on_ok=lambda: plot_ok(j.get('file'), j.get('layer')),
+                fail_msg='Resume failed')
+    return True, 'resuming'
+
+
+def do_abort():
+    with lock:
+        p = state['proc']
+        was = state['busy'] or ('paused' if state['paused'] else None)
+        state.update(busy='abort', msg='Aborting…', homed=False, paused=False, pausing=False, pos=None)
+    if p and p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(5)
+        except Exception:
+            p.kill()
+    # re-opening the port resets the board, which clears its queued moves; then lift the pen
+    try:
+        subprocess.run([CLI, '-m', 'manual', '-M', 'raise_pen', '-f', SETTINGS], cwd=BASE, timeout=40,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+    set_state(busy=None, proc=None, homed=False,
+              msg='Aborted%s. The head position is unknown: press Home before plotting.' % (' (was %s)' % was if was else ''))
+    return True, 'aborted'
+
+
+def do_penup():
+    with lock:
+        if state['busy']:
+            return False, 'busy: %s' % state['busy']
+        if state['paused']:
+            return False, 'A plot is paused: Resume it, or Abort first.'
+        state.update(busy='penup', started=time.time(), msg='Raising pen…')
+    run_machine('penup', [CLI, '-m', 'manual', '-M', 'raise_pen', '-f', SETTINGS],
+                on_ok=lambda: state.update(busy=None, proc=None, msg='Pen raised.'),
+                fail_msg='Raise pen failed')
+    return True, 'pen up'
+
+
+def reg_post(action, data):
+    name, key = data.get('file'), str(data.get('layer'))
+    safe_file(name)
+    kind, layers = layer_groups(etree.parse(safe_file(name)).getroot())
+    if key not in layers:
+        return False, 'unknown layer'
+    try:
+        if action == 'mark':
+            with lock:
+                if state['busy'] or state['paused']:
+                    return False, 'busy: the mark can only be changed while the plotter is idle.'
+                if data.get('remove'):
+                    REG.get(name, {}).pop('mark', None)
+                else:
+                    x = num(data.get('x'), 8, MAX_X - 8, 'x')
+                    y = num(data.get('y'), 8, MAX_Y - 8, 'y')
+                    REG.setdefault(name, {})['mark'] = {'layer': key, 'x': x, 'y': y}
+                reg_save()
+            return True, 'ok'
+        ox = num(data.get('x'), -MAX_SHIFT, MAX_SHIFT, 'x offset')
+        oy = num(data.get('y'), -MAX_SHIFT, MAX_SHIFT, 'y offset')
+        if action in ('offset', 'move', 'test'):
+            with lock:
+                if state['busy'] or state['paused']:
+                    return False, 'busy: offsets can only be changed while the plotter is idle.'
+                REG.setdefault(name, {}).setdefault('offsets', {})[key] = [ox, oy]
+                reg_save()
+        if action == 'offset':
+            return True, 'ok'
+        if action == 'move':
+            return do_reg_move(name, key, ox, oy)
+        if action == 'test':
+            return do_reg_test(name, key, ox, oy)
+    except ValueError as e:
+        return False, str(e)
+    return False, 'unknown action'
+
+
+def status():
+    now = time.time()
+    with lock:
+        s = {k: state[k] for k in ('busy', 'homed', 'paused', 'pausing', 'msg', 'job', 'tail')}
+        busy_plot = state['busy'] == 'plot'
+        s['elapsed'] = int(now - state['started']) if state['busy'] and state['started'] else 0
+        s['plot_time'] = int(state['ran'] + (now - state['started'] if busy_plot and state['started'] else 0))
+        s['progress'] = None
+        s['est_total'] = state['est']
+        if state['job'] and state['ptotal'] > 0:
+            f = overall()
+            s['progress'] = {'frac': round(f, 4), 'sent_mm': round(sent_mm(), 1), 'total_mm': round(state['ptotal'], 1),
+                             'base': state['pbase']}
+            seg = state['pbase'] + 0.0
+            gained = f - seg
+            if busy_plot and state['est']:
+                s['eta'] = int(state['est'] * (1 - f))      # estimated total x share still to plot
+            elif busy_plot and gained > 0.03 and state['started']:
+                s['eta'] = int((now - state['started']) * (1 - f) / gained)   # no estimate cached: extrapolate
+            s['eta_basis'] = 'estimate' if state['est'] else 'pace'
+        alert = ''
+        if busy_plot:
+            done = sent_mm()
+            try:
+                st = os.stat(TTY)
+                key = (st.st_ino, st.st_ctime_ns)
+            except OSError:
+                key = None
+                alert = 'The plotter\'s USB device has disappeared.'
+            if done > 0 and state['baseline'] is None and key:
+                state['baseline'] = key
+            elif state['baseline'] and key and key != state['baseline']:
+                alert = 'The USB connection to the plotter was reset during the plot (the board restarted). The plot has stopped: press Cancel.'
+            if done > 0:
+                if state['last'] is None or done != state['last'][0]:
+                    state['last'] = (done, now)
+                elif now - state['last'][1] > STALL_S and not alert:
+                    alert = 'No moves have been sent for %d s: the plotter may have stalled or lost its connection. Press Cancel to stop.' % int(now - state['last'][1])
+            if state['pausing'] and state['pause_t'] and now - state['pause_t'] > STALL_S and not alert:
+                alert = 'The pause has not completed after %d s: the plotter may have lost its connection. Press Cancel to stop.' % int(now - state['pause_t'])
+        s['alert'] = alert
+    s['pos'] = list(state['pos']) if state['pos'] and state['homed'] else None
+    s['port'] = os.path.exists(TTY)
+    s['port_path'] = TTY
+    try:
+        s['port_name'] = os.path.basename(sorted(glob.glob('/dev/serial/by-id/*'))[0])
+    except IndexError:
+        s['port_name'] = ''
+    return s
+
+
+# ---------------------------------------------------------------- http
+class H(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *a):
+        pass
+
+    def send(self, code, body, ctype='application/json'):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body)
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        try:
+            if u.path == '/':
+                self.send(200, PAGE, 'text/html; charset=utf-8')
+            elif u.path in ('/logo.svg', '/favicon.svg', '/favicon.ico'):
+                self.send(200, LOGO, 'image/svg+xml')
+            elif u.path == '/api/status':
+                self.send(200, status())
+            elif u.path == '/api/files':
+                fs = [{'name': f, 'mtime': int(os.path.getmtime(os.path.join(DRAW, f))),
+                       'size': os.path.getsize(os.path.join(DRAW, f)),
+                       'layers': layer_count(os.path.join(DRAW, f), int(os.path.getmtime(os.path.join(DRAW, f))))}
+                      for f in os.listdir(DRAW) if f.lower().endswith('.svg')]
+                fs.sort(key=lambda x: (-x['mtime'], x['name'].lower()))   # newest first
+                self.send(200, fs)
+            elif u.path == '/api/layers':
+                self.send(200, info_for(q.get('file')))
+            elif u.path == '/api/settings':
+                self.send(200, settings_view())
+            elif u.path == '/api/estimate':
+                self.send(200, est_request(q.get('file')))
+            elif u.path == '/api/preview':
+                root = job_root(q.get('file'), q.get('layer'))
+                self.send(200, etree.tostring(root), 'image/svg+xml')
+            else:
+                self.send(404, {'error': 'not found'})
+        except (FileNotFoundError, KeyError) as e:
+            self.send(404, {'error': 'not found: %s' % e})
+        except Exception as e:  # noqa: BLE001
+            self.send(500, {'error': str(e)})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        n = int(self.headers.get('Content-Length') or 0)
+        try:
+            data = json.loads(self.rfile.read(n) or b'{}')
+        except Exception:
+            data = {}
+        try:
+            if u.path == '/api/home':
+                ok, m = do_home()
+            elif u.path == '/api/plot':
+                ok, m = do_plot(data.get('file'), data.get('layer'))
+            elif u.path == '/api/abort':
+                ok, m = do_abort()
+            elif u.path == '/api/pause':
+                ok, m = do_pause()
+            elif u.path == '/api/resume':
+                ok, m = do_resume()
+            elif u.path == '/api/penup':
+                ok, m = do_penup()
+            elif u.path == '/api/settings':
+                ok, m = settings_post(data)
+                if ok:
+                    return self.send(200, settings_view())
+            elif u.path == '/api/settings/test':
+                ok, m = settings_test()
+                return self.send(200, {'ok': ok, 'message': m, 'last': settings_view()['last']})
+            elif u.path.startswith('/api/reg/'):
+                ok, m = reg_post(u.path[len('/api/reg/'):], data)
+            else:
+                return self.send(404, {'error': 'not found'})
+            self.send(200 if ok else 409, {'ok': ok, 'message': m})
+        except Exception as e:  # noqa: BLE001
+            self.send(500, {'error': str(e)})
+
+
+PAGE = (open(os.path.join(ROOT, 'web', 'index.html'), encoding='utf-8').read()
+        .replace('%%DRAWINGS_HINT%%', _env('PLOTMASTER_DRAWINGS_HINT', DRAW))
+        .replace('%%MAX_X%%', '%g' % MAX_X).replace('%%MAX_Y%%', '%g' % MAX_Y))
+LOGO = open(os.path.join(ROOT, 'web', 'plotmaster.svg'), encoding='utf-8').read()
+
+if __name__ == '__main__':
+    est_load()
+    reg_load()
+    cfg_load()
+    machine_apply()
+    threading.Thread(target=monitor, daemon=True).start()
+    threading.Thread(target=est_worker, daemon=True).start()
+    ThreadingHTTPServer(('0.0.0.0', PORT), H).serve_forever()

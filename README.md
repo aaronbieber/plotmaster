@@ -1,0 +1,331 @@
+# Plotmaster
+
+<img src="web/plotmaster.svg" width="56" align="right" alt="Plotmaster logo">
+
+A small web page and service that runs an **iDraw (DrawCore) pen plotter** from a Raspberry Pi or any Linux box it is
+plugged into. Drop SVG drawings in a shared folder, open the page, pick a layer, and plot it.
+
+It drives the plotter through the maker's own command-line engine (`idrawcli`), so motion, pen heights and speeds are the
+maker's, not reimplemented. Plotmaster adds the workflow around it:
+
+- **Home**, **Plot**, **Pause / Resume** and **Cancel** from any browser on the network.
+- **Files and layers:** the newest drawings from a folder, one layer plotted at a time (vsketch integer layers, Inkscape
+  layers, or the whole drawing), a live SVG preview with the pen's reach drawn on it, and a block on anything that would
+  leave the reachable area.
+- **Progress:** a bar by path length (real, counted from what is sent to the board), plot time, time left and a
+  "done at" clock, from a cached time estimate fitted to real plots.
+- **Layer registration** for multi-pen pieces: an origin mark you drag into place, a per-layer x/y offset, *Move to mark*
+  (pen-up, no homing) and *Draw test mark* to line the next pen up with the first.
+- **Notifications** by webhook (Home Assistant, ntfy, anything that takes JSON): layer or plot complete, plot failed or
+  stalled, homing failed, progress milestones.
+- **Failure detection:** a watcher reports a USB reset or a stalled plot even when nobody has the page open.
+
+> **No login.** Anyone who can reach the page can move the plotter. Keep it on a trusted LAN. See [Security](#security).
+
+Status: built for and tested on one machine (iDrawHome A3, Raspberry Pi 3 B, Debian 13). Other models of the DrawCore
+family are untested; see [What is not verified](#what-is-not-verified).
+
+## Contents
+[Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) · [Using it](#using-it) ·
+[Registration](#layer-registration) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
+[Moving an existing install](#moving-an-existing-install-to-this-package)
+
+## Requirements
+- A **DrawCore-based iDraw plotter** (iDrawHome A3 tested), connected by USB (`1a86:8040`, appears as `/dev/ttyACM0`).
+- Linux with **Python 3.9 or newer** (3.13 tested) and `python3-venv`. A Raspberry Pi 3 B is enough.
+- The maker's engine, **not included**: the `idraw_api-0.1.0.dev0-py3-none-any.whl` package ("iDraw API / command-line
+  tool", engine 2.2.11) from the iDraw downloads (linked from <https://idrawhome.com/pages/download>). It has its own
+  licence; get it from the maker. Plotmaster needs two small fixes to it, applied automatically by `install.sh`
+  ([below](#what-the-engine-fixes-do)).
+- Python packages, installed by `install.sh`: `lxml`, `svgelements` (and the engine's own: `pyserial` and others).
+- A user in the `dialout` group (serial access). Optional: Samba, to drop files from Windows.
+
+## Install
+```sh
+git clone <this repo> ~/plotmaster        # or copy the folder
+cd ~/plotmaster
+./install.sh --wheel /path/to/idraw_api-0.1.0.dev0-py3-none-any.whl --service
+```
+`install.sh` does the following (read it first; it is short):
+1. creates the engine environment `~/idraw/venv` and installs the wheel, `lxml` and `svgelements` into it;
+2. applies the two engine fixes (`tools/patch_engine.py`, safe to repeat; originals kept as `*.orig`);
+3. creates the drawings folder (`~/drawings`) and the data folder (`~/.plotmaster`);
+4. with `--service`: installs `/etc/systemd/system/plotmaster.service`, creates `/etc/default/plotmaster` (settings) and
+   starts it. Without `--service` it prints a command to try the server by hand.
+
+Then, by hand:
+1. **Serial access:** `sudo usermod -aG dialout $USER`, then log in again.
+2. **Check your pen settings** in `config/idrawcli-settings.py` (speeds, pen heights; see [Configuration](#configuration)).
+3. **Open the page** at `http://<host>/` (port 80 by default). Press **Home** with the pen head free to move to the
+   top-left corner.
+4. **Drop a drawing** in `~/drawings` (see Samba, next) and refresh the list.
+
+### Share the drawings folder with Windows (optional)
+`deploy/smb-drawings.conf` is a ready `[drawings]` share. Append it to `/etc/samba/smb.conf`, change the user and path,
+then `sudo apt install samba`, `sudo smbpasswd -a <user>` and `sudo systemctl restart smbd`. Windows 11 blocks guest
+shares, so a password is needed. The drawings are then at `\\<host>\drawings`. Set `PLOTMASTER_DRAWINGS_HINT` to that path
+so the page shows it.
+
+### Without the installer
+```sh
+python3 -m venv ~/idraw/venv
+~/idraw/venv/bin/pip install /path/to/idraw_api-0.1.0.dev0-py3-none-any.whl lxml svgelements
+~/idraw/venv/bin/python tools/patch_engine.py
+PLOTMASTER_PORT=8080 ~/idraw/venv/bin/python server/server.py
+```
+Run the server with the **engine's Python** (the venv), so it finds `lxml` and `svgelements`.
+
+### Power and cabling (Raspberry Pi)
+The plotter's USB board plus the Pi is a marginal load for weak supplies. If the kernel logs `Under-voltage detected`
+(`vcgencmd get_throttled`), use a good 5 V supply and a short, thick cable. A power dip during a plot can reset the board
+and Plotmaster will report it, but it cannot prevent it.
+
+## Configuration
+All settings are environment variables. With the service, put them in `/etc/default/plotmaster` (one `NAME=value` per
+line; see `deploy/plotmaster.env.example`) and `sudo systemctl restart plotmaster` **when no plot is running** (a restart
+kills the plot in progress).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PLOTMASTER_PORT` | `80` | HTTP port. Ports below 1024 need the unit's `CAP_NET_BIND_SERVICE` (already in it). |
+| `PLOTMASTER_ENGINE` | `~/idraw` | Folder holding `venv/` with `idrawcli`. |
+| `PLOTMASTER_DRAWINGS` | `~/drawings` | Folder scanned for `*.svg` (newest first). |
+| `PLOTMASTER_DATA` | `~/.plotmaster` | Jobs, caches, settings, logs (see [Files](#files-and-data)). |
+| `PLOTMASTER_TTY` | `/dev/ttyACM0` | Serial device, used to spot a USB reset or loss. The engine finds the board by itself. |
+| `PLOTMASTER_MAX_X`, `PLOTMASTER_MAX_Y` | `408`, `295` | Furthest the **pen** can reach (mm from the top-left home corner). See below. |
+| `PLOTMASTER_SETTINGS` | `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the data folder. |
+| `PLOTMASTER_ORIGIN_SETTINGS` | `config/idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
+| `PLOTMASTER_DRAWINGS_HINT` | the drawings path | Shown on the page as where to save files (e.g. `\\plotter\drawings`). |
+| `PLOTMASTER_URL` | empty | The page's address; sent as `link` in notifications so a tap opens it. |
+| `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
+| `PLOTMASTER_SEC_PER_M_DOWN`, `PLOTMASTER_SEC_PER_LIFT`, `PLOTMASTER_REF_SPEED_PENDOWN` | `31.0`, `0.58`, `2000` | Time-estimate model, see [How it works](#time-estimates). The first was fitted with `speed_pendown` at the third value; the estimate scales it when the speed changes. The pen-up speed is read from the settings, so `PLOTMASTER_UP_MM_PER_MIN` is gone. |
+
+**Reach limits.** `MAX_X` and `MAX_Y` are the furthest the *pen* reaches, not the machine's travel: on the author's A3 the
+pen holder overhangs the carriage by about 10 mm on the right, so x is limited to 408 mm although the page is 420 mm wide.
+Measure yours with a pen and a pen-up rectangle (`tools/` has no jig; use a short test drawing near each edge). The left,
+top and bottom edges were not checked on the author's machine. Drawing geometry past a limit (or left of or above the
+page origin) blocks that layer from plotting, with the reason on its row.
+
+**Engine settings** (`config/idrawcli-settings.py`, plain `name = value` lines read by the engine): `model` (2 = A3),
+`accel`, `speed_pendown`, `speed_penup`, `pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`,
+`pen_delay_down`, `pen_delay_up`, `reordering` (0 keeps drawing order), `port_config`. The shipped file holds the
+author's values (pen down at 2000 mm/min, pen up at 8000, Z 0.5 up and 5.0 down). The origin file adds
+`y_travel_V3A3 = 11.614` so that homing travels 295 mm instead of the 297 mm the engine assumes (the maker's old Inkscape
+extension stopped 2 mm short of 297 on the author's machine, and `MAX_Y` matches it).
+
+**Changing them from the page.** **Settings** (gear) lists nine of these values: `speed_pendown`, `speed_penup`, `accel`,
+`pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`, `pen_delay_down`, `pen_delay_up`, each with the value in
+the file beside it. **Save machine settings** keeps what differs from the file in `settings.json` (data folder), writes
+`engine-settings.py` and `engine-origin-settings.py` there (your base file plus one override line per changed value) and
+uses them from the next plot, move or Home; saved values survive restarts. **Back to file values** drops the overrides.
+Changes are refused while a plot or move is running or paused, since a resume must use the settings it started with.
+The accepted ranges (for example speeds 50 to 20000, positions 0 to 100) are sanity checks chosen for Plotmaster, not the
+engine's limits, and the engine's units for the pen positions, rates and delays are not documented here. Change pen
+heights in small steps with the head clear of the paper. The other values in the file (`model`, `reordering`,
+`port_config`, `y_travel_V3A3`) are edited in the file.
+
+### What the engine fixes do
+Applied by `tools/patch_engine.py`; without them the engine fails on a real board.
+1. `bt_connect.py`: `PROBE_READ_TIMEOUT` 5.0 to 1.5. Opening the serial port resets the board, which misses the first
+   version request; the engine then waits its full 5 s before resending and the connection fails.
+2. `drawcore_serial.py`: no background send queue. With it the process can exit before queued lines are sent.
+
+## Using it
+1. **Home** (Connection panel) moves the head to the top-left corner. Do this after power-up and after any abort or
+   error; the page tells you when it is needed. Tape the paper with its top-left corner at that spot.
+2. **Pick a file** in the Files panel. The newest is selected at first; your choice of file and layer is remembered in the
+   browser. The State panel lists the layers, the page size and an approximate plot time per layer.
+3. **Pick a layer** and press **Plot**. Put the right pen in first. The page confirms before it moves.
+4. **Pause** stops after the current move and lifts the pen (do not move the head by hand); **Resume** continues exactly
+   where it stopped; **Cancel** kills the job, resets the board and lifts the pen, after which you must Home again.
+5. When a layer finishes the head returns to the home corner. Change the pen, pick the next layer, plot.
+
+Refreshing or closing the page never affects a running plot. After a plot the head is back at the home corner and the
+page stays "Homed", so you can plot the next layer without homing again.
+
+**Layers.** Groups labelled with an integer (vsketch's layers) are layers; otherwise Inkscape layers (a hidden "page
+bounds" layer is ignored); otherwise the whole drawing is one layer. Only the chosen layer is sent to the engine; the
+others are hidden in a copy.
+
+**Pen up**, in the Connection panel, raises the pen.
+
+## Layer registration
+For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
+land a little apart. Registration measures that and shifts a layer's coordinates to cancel it. Tolerance is about 1 mm;
+the method is by eye, so expect nothing finer.
+
+In the State panel, below the layer list:
+- **Place mark** drops a cross on the preview. Drag it to a clear spot inside the dashed reach line; it saves each time
+  you let go, and sticks to the layer you had selected (a ✛ shows on that row). That layer **plots the mark first**,
+  as a 10 mm cross, so it is on the paper with the first pen. Click again to finish placing. One mark per file.
+- **X and Y offset** (mm; x to the right, y down the page) is the amount *this layer* is shifted, saved per file and
+  layer. It moves the layer's art and its mark, in the preview, the reach check and the plot.
+- **Move to mark** moves the pen (up) to the mark plus the offset, from wherever the head is, **without homing**. Change
+  the numbers and press it again; use it for the coarse alignment: the pen should hover over the first pen's cross.
+- **Draw test mark** draws a smaller 6 mm cross at the same point with the pen now fitted. Compare it with the first pen's
+  cross, change the offset, draw again, until it covers it. The numbers are the layer's total shift, not a correction:
+  if the test mark lands 1.5 mm right of the origin mark, enter the old x minus 1.5.
+
+How it moves without homing: the server tracks the head position (home, a finished plot or a finished test mark leave
+it at 0, 0; a move leaves it at the target; an abort, a failure or a restart forget it, and the page asks for Home). The
+engine believes it is at 0, 0 whenever the board resets, so `tools/regmove.py` writes the tracked position into the
+engine's position records and asks for an absolute move; only the difference is sent. A plot or test mark first returns
+the head to the home corner (pen up), because the engine always plots from there.
+
+## Notifications
+The gear in the top bar opens **Settings**. Its top part, **Machine**, holds the speeds and pen-lift values (below). The rest is a webhook address and toggles for the events. The page does not know what
+receives it; it posts JSON.
+
+| Event | Default | Sent when |
+|---|---|---|
+| `complete` | on | A layer or plot finished: "Layer 1 done. Change the pen, then plot layer 2." (or "That was the last layer.") |
+| `failed` | on | The engine failed, the plotter stopped sending (20 s), the USB device reset or vanished, or a pause did not complete. Once per job. Cancel by you sends nothing. |
+| `homing` | off | Homing or a registration move or test mark failed. |
+| `milestone` | off | A plot reaches 25, 50 and 75 %. |
+| `test` | always | The **Send test** button. |
+
+Body (JSON): `event`, `title`, `message`, `source` (`plotmaster`), `link` (if `PLOTMASTER_URL` is set), plus `file`,
+`layer`, `next_layer`, `plot_seconds`, `estimate_seconds`, `percent` where they apply. Sends run in a thread with a 5 s
+timeout and never delay a plot; the last result shows in Settings and each send is logged to `notify.log` (without the
+address).
+
+The address is stored in `settings.json` in the data folder, mode 600, and the API only returns it masked (the last four
+characters of the id). It is a credential: anyone with the page can replace it but not read it.
+
+**Home Assistant.** Create a webhook automation (a random id), then paste `http://<ha>:8123/api/webhook/<id>` into
+Settings. Example that forwards to a notify service (adapt it; the notify service name and the options are Home Assistant's):
+```yaml
+- id: plotmaster_notifications
+  alias: Plotmaster notifications
+  triggers:
+  - trigger: webhook
+    webhook_id: PUT-A-LONG-RANDOM-ID-HERE
+    allowed_methods: [POST]
+    local_only: true
+  actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.json.title | default('Plotmaster') }}"
+      message: "{{ trigger.json.message | default('') }}"
+      data:
+        clickAction: "{{ trigger.json.link | default('/') }}"
+        group: plotmaster
+        channel: "{{ 'Plotmaster problems' if trigger.json.event in ['failed', 'homing'] else 'Plotmaster' }}"
+  mode: queued
+```
+Home Assistant answers 200 even for an unknown webhook id, so **Send test** only proves the address is reachable;
+the push on your phone proves the rest. Do not test during a Home Assistant config reload. The page cannot report its
+own death or a power loss; poll `/api/status` from Home Assistant for that if it matters.
+
+## How it works
+- **Server:** `server/server.py`, a threaded standard-library HTTP server (no framework). The page is one file,
+  `web/index.html`, read at start (so changing it needs a restart), and it polls `/api/status` every 1.5 s.
+- **Jobs:** to plot a layer, the server writes a copy of the SVG with the other layers hidden, shifted by the layer's
+  offset, with the origin mark added first if this layer carries it. The engine is run on that copy:
+  `idrawcli job.svg -o job.svg -f settings`. `-o` saves the progress in the job file so **Resume** (`-m res_plot`) can
+  continue; **Pause** is SIGINT to the engine.
+- **Progress:** `tools/plotrun.py` wraps the engine's `main()` and counts the length of every `G1G91X..Y..` move written to
+  the serial port. A first, simulated run (`--fake`, the port is never opened) gives the job's total length; the real run
+  gives the length sent so far; the bar is their ratio. Moves are counted when sent, so the bar can run slightly ahead of
+  the pen. On the author's machine the simulated and real totals agreed exactly (15,728.92 mm over 16,133 lines).
+- **Time estimates:** when a file is selected a background thread asks the engine for a preview of each layer
+  (`tools/estimate.py`: pen-down length, pen-up length, pen lifts; the port is never opened and it runs only while the
+  plotter is idle) and caches the result in `estimates.json`, keyed by file name, modified time and layer. The model,
+  fitted to real plots on one machine at pen-down 2000 and pen-up 8000 mm/min, is `seconds = pen-down metres x 31.0 + lifts x 0.58 + pen-up metres / (8000/60)`. When you change the speeds in Settings the estimate rescales the first and last terms by the speed ratio (an inference, not measured; the lift term is not rescaled when pen rates or delays change), so re-check it against `plots.log` after a change.
+  Over three real plots it was within 1 % on the two it was fitted to and 3 % on a third. The engine's own estimate was
+  37 to 44 % low, because pen-down moves slow down with acceleration at every corner. **Time left** is the estimate times
+  the share of path length not yet plotted; without an estimate it extrapolates from the pace so far. Retune the three
+  constants (`PLOTMASTER_SEC_PER_*`) for your machine from `plots.log`.
+- **Failure detection:** a thread checks every 5 s while a plot runs: the serial device node changing (a USB reset) or
+  disappearing, no moves sent for 20 s, or a pause not finishing in 20 s. It warns (a red bar, an "Error" state, a
+  notification); it never kills the plot. You decide with **Cancel**.
+- **Opening the serial port resets the board.** That is why Plotmaster runs the engine as a child process per action and
+  tracks position itself.
+- **Do not run `idrawcli`, previews or anything else that opens the port while a plot is running.** Doing so reset the
+  board mid-plot on the author's machine and stopped it. Plotmaster's own previews (`/api/preview`, estimates) never touch
+  the port, and estimates wait for idle.
+
+## API
+JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "message": ...}`.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /` , `/logo.svg` | The page, the logo |
+| `GET /api/status` | State: `busy` (`home`, `plot`, `abort`, `penup`, `move`, `test` or null), `homed`, `paused`, `pausing`, `msg`, `job`, `progress`, `eta`, `plot_time`, `est_total`, `alert`, `pos`, `port` |
+| `GET /api/files` | Drawings, newest first: `name`, `mtime`, `size`, `layers` |
+| `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the registration `mark`; the reach limits |
+| `GET /api/estimate?file=` | Per layer: `status` (`queued`, `calculating`, `done`, `error`), `seconds`, lengths, lifts |
+| `GET /api/preview?file=&layer=` | The layer as it will plot (shifted, with the mark) as SVG |
+| `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
+| `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
+| `POST /api/plot` `{file, layer}` | Plot a layer (needs Home; refused if blocked or busy) |
+| `POST /api/reg/mark` `{file, layer, x, y}` or `{..., remove: true}` | Place or remove the origin mark |
+| `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/test` `{file, layer, x, y}` | Save the layer offset; move to mark; draw the test mark (the last two save the offset first) |
+| `POST /api/settings` `{url?, clear_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
+| `POST /api/settings/test` | Send a test message |
+
+## Files and data
+Source (this folder): `server/server.py`, `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
+`regmove.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
+
+Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files, test mark), `estimates.json` (cached
+estimates), `registration.json` (marks and offsets, per drawing file name), `settings.json` (webhook and saved machine values, mode 600), `engine-settings.py` and `engine-origin-settings.py` (generated for the engine; do not edit),
+`plots.log` (one line per finished plot: time, file, layer, seconds, estimate), `notify.log`.
+
+Drawings stay where they are; Plotmaster never writes to the drawings folder.
+
+## Tests
+`python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). It starts the
+real server against stand-in engine scripts and a fake webhook receiver and checks 27 behaviours: limits and shifted
+bounds, marks and offsets, moves from the tracked position, the test mark, plotting with a shifted layer and the mark
+first, estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
+motion, the engine, or the page in a browser.
+
+On a machine with a real serial device (such as the Pi), the helpers also run against the real engine with a simulated
+board: `python tools/regmove.py --fake 50 30 20 10` prints the net move it would send. (The engine looks for a serial
+device before the simulation takes over, so `--fake` fails on a machine with none.)
+
+## Troubleshooting
+- **"could not connect" / "no DrawCore candidates":** the board is not on USB, the user is not in `dialout`, or the engine
+  fixes are missing: `python tools/patch_engine.py --check`.
+- **The page says "Not homed" after a restart:** the server forgets the head position when it restarts; press Home.
+- **A plot stalls and a red bar appears:** check the cable and power (a USB reset shows as "the USB connection was
+  reset"), press Cancel, Home, and plot again; use Cancel rather than waiting.
+- **Pushes arrive late on Android:** the receiver, not Plotmaster; set the push to high priority and no time-to-live
+  (Doze holds normal pushes).
+- **Port 80 refused:** run as a user without `CAP_NET_BIND_SERVICE`: set `PLOTMASTER_PORT=8080` or use the unit.
+- Logs: `journalctl -u plotmaster`.
+
+## Security
+There is **no authentication and no TLS**. Anyone who can open the page can home and move the plotter, change the
+webhook address and see your file names. Keep it on a LAN you trust; do not expose it to the internet; put a
+reverse proxy with authentication in front of it if you must. The webhook address is never sent back to the browser in
+full, but treat it as a password.
+
+## What is not verified
+- Models other than the iDrawHome A3 (the shipped limits and the 295 mm homing fix are that machine's).
+- The pen's reach at the left, top and bottom edges (only the right edge was measured, with a pen).
+- Registration accuracy below about 1 mm; the engine's step resolution was not measured.
+- The time model on drawings with very long pen-up travel; it is fitted to three plots.
+- Whether a service restart in the middle of a plot kills it (it is assumed to: the plot is a child of the service).
+- The page in a browser other than the author's; it uses CSS `@property`, which needs a current Chrome, Edge, Safari or
+  Firefox.
+- The cause of one mid-plot stop (a CLI preview run during a plot; a power dip is the unproven alternative).
+
+## Moving an existing install to this package
+If you ran the earlier loose scripts (`~/plotter-web/server.py`, `~/idraw/plotrun.py`...): keep the engine environment and
+point the new service at the old data, in `/etc/default/plotmaster`:
+```
+PLOTMASTER_ENGINE=/home/<user>/idraw
+PLOTMASTER_DATA=/home/<user>/plotter-web
+PLOTMASTER_DRAWINGS=/home/<user>/drawings
+PLOTMASTER_SETTINGS=/home/<user>/idraw/2026-12-20-idrawcli-settings.py
+PLOTMASTER_ORIGIN_SETTINGS=/home/<user>/idraw/2026-12-20-idrawcli-origin-settings.py
+```
+Stop and disable the old `plotter-web` service first (when no plot is running), install the unit from `deploy/`, and
+start `plotmaster`. `plots.log` was in the engine folder before; copy it to the data folder to keep the history.
+
+## Credits
+Engine: the iDraw / DrawCore command-line tool and API by the plotter's maker (not included). Plotmaster is an
+independent front end; it is not affiliated with the maker.
