@@ -66,6 +66,7 @@
   #plotnote { min-height:1.45em; text-align:center; }
   .below { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; align-items:start; }
   .below .panel { margin:0; }
+  .col { display:grid; gap:12px; align-content:start; min-width:0; }
   @media (max-width:1100px) { .below { grid-template-columns:1fr; } }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }
   .grid2 label { display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--mut); }
@@ -233,6 +234,7 @@
       <p class="note">The preview is everything the pen can reach (<span id="reach">…</span> mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked.</p>
     </div>
     <div class="below">
+    <div class="col">
     <div class="panel" id="laypanel">
       <h2><span class="ic">&#9638;</span> Layout</h2>
       <div class="body">
@@ -259,6 +261,18 @@
         <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing (the paper and margin stay)">Reset</button></div>
         <div class="note warn" id="l_warn"></div>
       </div>
+    </div>
+    <div class="panel" id="startpanel">
+      <h2><span class="ic">&#10042;</span> Start mark <span class="tools" style="font-size:13px"><a class="lnk" id="sclear" style="display:none">remove mark</a></span></h2>
+      <div class="body">
+        <div class="reg">
+          <label>Turns <input id="s_turns" type="number" min="1" max="30" step="1"></label>
+          <label>Size <input id="s_size" type="number" min="2" max="30" step="1"> mm</label>
+        </div>
+        <div class="btns"><button id="splace" title="Put the start mark on the preview, then drag it anywhere the pen reaches">Place start mark</button></div>
+        <div class="note" id="snote"></div>
+      </div>
+    </div>
     </div>
     <div class="panel" id="regpanel">
       <h2><span class="ic">&#10011;</span> Pen swap <span class="tools" style="font-size:13px"><a class="lnk" id="rclear" style="display:none">remove mark</a></span></h2>
@@ -364,15 +378,26 @@ async function loadEstimate() {
   if (Object.values(est).some(e => e.status === 'calculating' || e.status === 'queued')) estTimer = setTimeout(loadEstimate, 2000);
 }
 function setRegInputs() { const o = (info && info.offset) || [0, 0]; $('regx').value = o[0]; $('regy').value = o[1]; }
+function updateStart() {
+  const have = info && layer !== null, free = have && !locked();
+  const sm = have && info.start;
+  $('splace').disabled = !free; $('splace').textContent = placing === 'start' ? 'Done placing' : 'Place start mark'; $('splace').classList.toggle('on', placing === 'start');
+  $('s_turns').disabled = $('s_size').disabled = !free;
+  $('sclear').style.display = sm && free ? '' : 'none';
+  $('snote').textContent = !have ? '' : placing === 'start' ? 'Drag the green spiral anywhere in the preview, usually onto scrap.'
+    : !sm ? 'Off. Place one to have a spiral drawn just before every plot, to get a dry pen flowing.'
+    : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. Margin and pen offset do not move it.';
+}
 function updateReg() {
+  updateStart();
   const have = info && layer !== null, free = have && !locked() && st.port;
   const mk = have && info.mark;
-  $('rplace').disabled = !free; $('rplace').textContent = placing ? 'Done placing' : 'Place mark'; $('rplace').classList.toggle('on', placing);
+  $('rplace').disabled = !free; $('rplace').textContent = placing === 'swap' ? 'Done placing' : 'Place mark'; $('rplace').classList.toggle('on', placing === 'swap');
   $('rmove').disabled = $('rdraw').disabled = !(free && st.homed && mk);
   $('regx').disabled = $('regy').disabled = !free;
   $('rclear').style.display = mk && !locked() ? '' : 'none';
   $('roff').style.visibility = free && (+$('regx').value || +$('regy').value) ? '' : 'hidden';    // only when there is something to clear
-  $('regnote').textContent = !have ? '' : placing ? 'Drag the blue cross anywhere in the preview. It may sit off the paper, on scrap.'
+  $('regnote').textContent = !have ? '' : placing === 'swap' ? 'Drag the blue cross anywhere in the preview. It may sit off the paper, on scrap.'
     : !mk ? 'No mark yet: press Place mark.'
     : 'Mark at x ' + mk.x.toFixed(1) + ', y ' + mk.y.toFixed(1) + ' mm. The offset moves the mark and every plot until you change it.'
       + (st.homed ? '' : ' Home the head to draw or move to it.');
@@ -394,6 +419,7 @@ function whyNoPlot(lay) {
   if (prepState === 'error') return 'The drawing could not be prepared: see the vpype error above.';
   if (!lay) return 'The drawing is not loaded yet.';
   if (unapplied()) return 'Layout values were changed but not applied: press Apply.';
+  if (info.start && !info.start.ok) return "The start mark is past the pen's reach: move or remove it.";
   if (!lay.ok) return 'Layer blocked: ' + lay.why.join('; ') + '.';
   if (!st.port) return 'The plotter is not connected.';
   if (!st.homed) return 'The head is not homed: press Home.';
@@ -474,7 +500,7 @@ function drawLayers() {
     };
     box.appendChild(d);
   });
-  setRegInputs(); updatePlot();
+  setRegInputs(); $('s_turns').value = info.spiral.turns; $('s_size').value = info.spiral.size; updatePlot();
 }
 let prepTimer = null, layFor = null, prepState = '', shownForm = '';
 function setPreparing(on) {
@@ -605,9 +631,16 @@ function drawOv() {
   let h = '<rect x="0" y="0" width="' + lx + '" height="' + ly + '" fill="none" stroke="#c01c28" stroke-width="1.4" stroke-dasharray="4 3"/>';
   for (const [x, y, w, t] of info.tiles || []) h += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + t + '" fill="none" stroke="' + (x + w > lx || y + t > ly ? '#c01c28' : '#999') + '" stroke-width="0.3"/>';
   const m = info.mark;
-  if (m && !placing) h += '<path transform="translate(' + m.x + ' ' + m.y + ')" d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/>';
-  if (placing && mpos) h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
-    '<circle r="7" fill="#0b6fd122" stroke="#0b6fd1" stroke-width="0.4"/><path d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/></g>';
+  if (m && placing !== 'swap') h += '<path transform="translate(' + m.x + ' ' + m.y + ')" d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/>';
+  const sm = info.start;
+  if (sm && placing !== 'start') h += '<path transform="translate(' + sm.x + ' ' + sm.y + ')" d="' + spiral(info.spiral) + '" stroke="#1a7f37" stroke-width="0.5" fill="none"/>';
+  const half = placing === 'start' ? info.spiral.size / 2 : 5;
+  if (placing && mpos) {
+    const c = placing === 'start' ? '#1a7f37' : '#0b6fd1';
+    h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
+      '<circle r="' + Math.max(7, half + 2) + '" fill="' + c + '22" stroke="' + c + '" stroke-width="0.4"/><path d="' +
+      (placing === 'start' ? spiral(info.spiral) : 'M-5 0H5M0 -5V5') + '" stroke="' + c + '" stroke-width="0.6" fill="none"/></g>';
+  }
   $('ov').innerHTML = h;
   const g = $('grab'); if (!g) return;
   const toMm = e => { const r = $('ov').getBoundingClientRect(); return {x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H}; };
@@ -615,25 +648,41 @@ function drawOv() {
   g.onpointermove = e => {
     if (!dragging) return;
     const p = toMm(e);
-    mpos = {x: Math.round(Math.min(W - 5, Math.max(5, p.x)) * 10) / 10, y: Math.round(Math.min(H - 5, Math.max(5, p.y)) * 10) / 10};
+    mpos = {x: Math.round(Math.min(W - half, Math.max(half, p.x)) * 10) / 10, y: Math.round(Math.min(H - half, Math.max(half, p.y)) * 10) / 10};
     g.setAttribute('transform', 'translate(' + mpos.x + ' ' + mpos.y + ')');
   };
   g.onpointerup = () => { dragging = false; saveMark(); };
 }
 async function refreshInfo() { wantLayer = String(layer); await loadLayers(); }
 async function saveMark() {
-  const {j} = await api('/api/reg/mark', {x: mpos.x, y: mpos.y});
+  const {j} = await api(placing === 'start' ? '/api/reg/start' : '/api/reg/mark', {x: mpos.x, y: mpos.y});
   if (!j.ok) { alert(j.message || j.error); return; }
   await refreshInfo();
 }
 const regVals = () => ({file: info.file, layer: layer, x: $('regx').value || 0, y: $('regy').value || 0});
 $('rplace').onclick = async () => {
   if (!info || layer === null) return;
-  if (placing) { placing = false; drawOv(); updateReg(); return; }
-  placing = true;
-  mpos = info.mark ? {x: info.mark.x, y: info.mark.y} : {x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)};
-  await saveMark();   // drops the mark at once; dragging moves it
+  await togglePlacing('swap', info.mark);
 };
+async function togglePlacing(which, at) {
+  if (placing === which) { placing = false; drawOv(); updateReg(); return; }
+  placing = which;
+  mpos = at ? {x: at.x, y: at.y} : {x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)};
+  await saveMark();   // drops the mark at once; dragging moves it
+}
+function spiral(s) {     // the same curve the server plots, around 0,0
+  const n = Math.round(s.turns * 36) || 1;
+  return 'M' + Array.from({length: n + 1}, (_, i) => { const f = i / n, a = f * s.turns * 2 * Math.PI; return (s.size / 2 * f * Math.cos(a)).toFixed(2) + ' ' + (s.size / 2 * f * Math.sin(a)).toFixed(2); }).join('L');
+}
+$('splace').onclick = async () => { if (info && layer !== null) await togglePlacing('start', info.start); };
+$('sclear').onclick = async () => {
+  if (!confirm('Remove the start mark?')) return;
+  if (placing === 'start') placing = false;
+  await api('/api/reg/start', {remove: true}); refreshInfo();
+};
+$('s_turns').onchange = $('s_size').onchange = () => { saving = (async () => {      // Plot waits for this too
+  const {j} = await api('/api/reg/start', {turns: $('s_turns').value, size: $('s_size').value}); if (!j.ok) alert(j.message || j.error); await refreshInfo();
+})(); };
 $('rclear').onclick = async () => {
   if (!confirm('Remove the mark?')) return;
   placing = false; await api('/api/reg/mark', {remove: true}); refreshInfo();

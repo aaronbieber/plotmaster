@@ -89,6 +89,9 @@ HOVER = 2.0                             # mm above the pen-down height that the 
 MARK_KEY = '#mark'                      # where the plotter's one mark is kept in registration.json
 OFFSET_KEY = '#offset'                  # and its one x/y offset, for whatever pen is fitted
 HOLD = [None]                           # the helper process that has the pen lowered, if any
+START_KEY = '#start'                      # where the start mark is, if one is placed
+SPIRAL_KEY = '#spiral'                    # its turns and size (kept when the mark is removed)
+SPIRAL = {'turns': 5, 'size': 10.0}       # defaults; size is the diameter in mm
 MAX_SHIFT = 50.0                        # mm: largest pen offset accepted
 SVGNS = '{http://www.w3.org/2000/svg}'
 CFG_FILE = os.path.join(WEB, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
@@ -626,7 +629,7 @@ def info_for(name):
     rx, ry = reach()
     pw, ph = paper_size(eff['layout'])
     base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
-            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'offset': shown_offset(), 'layout': eff['layout'],
+            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
     if not eff['ready']:
@@ -991,6 +994,40 @@ def reg_mark():
     return REG.get(MARK_KEY)
 
 
+def spiral_shape():
+    return dict(SPIRAL, **REG.get(SPIRAL_KEY, {}))
+
+
+def start_mark():
+    """The start mark with its shape, or None. 'ok' is false if the pen can no longer reach all of it."""
+    m = REG.get(START_KEY)
+    if not m:
+        return None
+    shape = spiral_shape()
+    r, (rx, ry) = shape['size'] / 2, reach()
+    ok = r - EDGE <= m['x'] <= rx - r + EDGE and r - EDGE <= m['y'] <= ry - r + EDGE
+    return dict(m, ok=ok, **shape)
+
+
+def add_start(root, mark):
+    """Draw a spiral before anything else in the job, to get a dry pen flowing. It is a fixed spot on the bed
+    (scrap, usually): neither the margin nor the pen offset moves it."""
+    s = page_info(root)[2]
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
+    r, steps = mark['size'] / 2, int(mark['turns'] * 36) or 1
+    pts = []
+    for i in range(steps + 1):
+        f = i / steps
+        a = f * mark['turns'] * 2 * math.pi
+        pts.append('%.5f %.5f' % (minx + (mark['x'] + r * f * math.cos(a)) / s, miny + (mark['y'] + r * f * math.sin(a)) / s))
+    path = etree.Element(SVGNS + 'path')
+    path.set('d', 'M ' + ' L '.join(pts))
+    path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))
+    root.insert(0, path)           # the engine plots in document order
+    return root
+
+
 def num(v, lo, hi, what):
     try:
         v = float(v)
@@ -1270,6 +1307,11 @@ def do_plot(name, key, override=False):
     if not lay['ok']:
         return False, 'Blocked: ' + '; '.join(lay['why'])
     root = job_root(name, key)
+    mark = start_mark()
+    if mark:
+        if not mark['ok']:
+            return False, "The start mark is past the pen's reach: move or remove it."
+        add_start(root, mark)
     job = os.path.join(JOBS, 'job.svg')
     etree.ElementTree(root).write(job)
     with lock:
@@ -1500,6 +1542,27 @@ def reg_post(action, data):
                     x = num(data.get('x'), MARK_ARM, rx - MARK_ARM, 'x')
                     y = num(data.get('y'), MARK_ARM, ry - MARK_ARM, 'y')
                     REG[MARK_KEY] = {'x': x, 'y': y}
+                reg_save()
+            return True, 'ok'
+        if action == 'start':
+            with lock:
+                if state['busy'] or state['paused']:
+                    return False, 'busy: the start mark can only be changed while the plotter is idle.'
+                if data.get('remove'):
+                    REG.pop(START_KEY, None)
+                else:
+                    shape = spiral_shape()
+                    if 'turns' in data:
+                        shape['turns'] = int(num(data['turns'], 1, 30, 'turns'))
+                    if 'size' in data:
+                        shape['size'] = num(data['size'], 2, 30, 'size')
+                    r, (rx, ry) = shape['size'] / 2, reach()
+                    if 'x' in data or 'y' in data:
+                        REG[START_KEY] = {'x': num(data.get('x'), r, rx - r, 'x'), 'y': num(data.get('y'), r, ry - r, 'y')}
+                    elif START_KEY in REG:      # a bigger spiral near an edge moves in to fit
+                        m = REG[START_KEY]
+                        REG[START_KEY] = {'x': min(max(m['x'], r), rx - r), 'y': min(max(m['y'], r), ry - r)}
+                    REG[SPIRAL_KEY] = shape
                 reg_save()
             return True, 'ok'
         name, key = data.get('file'), str(data.get('layer'))

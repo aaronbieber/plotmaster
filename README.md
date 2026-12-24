@@ -30,7 +30,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
 [Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) · [Using it](#using-it) ·
-[Tiling and vpype](#tiling-and-vpype) · [Pen swap](#pen-swap) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Pen swap](#pen-swap) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
 [Moving an existing install](#moving-an-existing-install-to-this-package)
 
@@ -176,6 +176,14 @@ the preview shows them (the engine would otherwise turn or clip them).
 edges. Like the paper it is one setting for the plotter; the default is 0. (The X and Y margins under **Settings,
 Machine** are different: they are what the head cannot reach at the far ends.)
 
+## Start mark
+
+Some pens dry at the tip while you swap or adjust them, so the first lines come out blank. In the **Start mark** panel
+(under Layout), press **Place start mark** and drag the green spiral onto a piece of scrap. From then on every plot
+begins with that spiral, in the same job, so the pen goes straight from it to the drawing. **Turns** and **Size** (diameter,
+mm; 5 and 10 to start) shape it. There is one for the plotter; **remove mark** turns it off. It is a fixed spot on the bed:
+the paper margin and pen offset do not move it, and it may sit off the paper. A resumed plot does not repeat it.
+
 ## Pen swap
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
 land a little apart. The **Pen swap** panel measures that and shifts the plot's coordinates to cancel it. Tolerance is about 1 mm;
@@ -301,6 +309,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
 | `POST /api/plot` `{file, layer}` | Plot a layer (needs Home; refused if blocked or busy) |
 | `POST /api/reg/mark` `{x, y}` or `{remove: true}` | Place or remove the mark |
+| `POST /api/reg/start` `{x, y}`, `{turns, size}` or `{remove: true}` | Place, shape or remove the start mark |
 | `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/draw` `{file, layer, x, y}` | Save the pen offset; move to the mark; draw the mark (the last two save the offset first) |
 | `POST /api/settings` `{url?, clear_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
 | `POST /api/settings/test` | Send a test message |

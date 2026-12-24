@@ -116,6 +116,9 @@ def idle():
         time.sleep(0.2)
 
 
+from lxml import etree
+
+
 def check(name, cond, detail=''):
     print(('ok   ' if cond else 'FAIL ') + name + ('' if cond else '  ' + str(detail)))
     if not cond:
@@ -187,6 +190,24 @@ try:
     check('plot returned home first and the job is shifted', 'REGMOVE 199.000 153.000 0 0' in calls() and 'translate(-1.00000,3.00000)' in job)
     check('the mark is never added to a layer', 'M 195.0000' not in job and J('/api/layers?file=t.svg')[1]['mark'] == {'x': 200, 'y': 150})
     check('plot finished, homed again', s['homed'] and s['pos'] == [0.0, 0.0] and s['msg'].startswith('Done'), s['msg'])
+    check('no start mark: nothing is added to the job', J('/api/layers?file=t.svg')[1]['start'] is None and 'style="fill:none;stroke:#000000' not in job)
+    check('start mark rejected past the edge', J('/api/reg/start', {'x': 2, 'y': 100})[0] == 409)
+    J('/api/reg/start', {'x': 300, 'y': 250, 'turns': 3, 'size': 10})
+    sm = J('/api/layers?file=t.svg')[1]['start']
+    check('start mark saved with its shape', sm == {'x': 300, 'y': 250, 'turns': 3, 'size': 10, 'ok': True}, sm)
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    withs = etree.parse(DATA + '/jobs/job.svg').getroot()
+    pts = [float(v) for v in withs[0].get('d').replace('M', '').replace('L', ' ').split()]
+    k = float(withs.get('width')[:-2]) / float(withs.get('viewBox').split()[2])
+    xs, ys = [v * k for v in pts[0::2]], [v * k for v in pts[1::2]]
+    check('spiral is first in the job, in place, not moved by the offset', withs[0].tag.endswith('path')
+          and abs(xs[0] - 300) < 0.01 and abs(ys[0] - 250) < 0.01 and max(xs) <= 305.01 and min(ys) >= 244.99, (xs[0], ys[0], k))
+    J('/api/reg/start', {'x': 403, 'y': 290}); J('/api/reg/start', {'size': 20})
+    sm = J('/api/layers?file=t.svg')[1]['start']
+    check('a bigger spiral near the edge moves in', (sm['x'], sm['y'], sm['ok']) == (398, 285, True), sm)
+    J('/api/reg/start', {'remove': True})
+    after = J('/api/layers?file=t.svg')[1]
+    check('removed: off, shape remembered', after['start'] is None and after['spiral'] == {'turns': 3, 'size': 20}, after['spiral'])
     est = J('/api/estimate?file=t.svg')[1]
     time.sleep(2); est = J('/api/estimate?file=t.svg')[1]
     check('time estimate computed and cached', est['1']['status'] == 'done' and est['1']['seconds'] > 0, est)
