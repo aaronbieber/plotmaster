@@ -217,14 +217,14 @@ receives it; it posts JSON.
 
 | Event | Default | Sent when |
 |---|---|---|
-| `complete` | on | A layer or plot finished: "Layer 1 done. Change the pen, then plot layer 2." (or "That was the last layer.") |
+| `complete` | on | A layer or plot finished: "drawing.svg, layer 1 is done (plot time 4:05)." |
 | `failed` | on | The engine failed, the plotter stopped sending (20 s), the USB device reset or vanished, or a pause did not complete. Once per job. Cancel by you sends nothing. |
 | `homing` | off | Homing, a move to the mark or drawing the mark failed. |
 | `milestone` | off | A plot reaches 25, 50 and 75 %. |
 | `test` | always | The **Send test** button. |
 
 Body (JSON): `event`, `title`, `message`, `source` (`plotmaster`), `link` (if `PLOTMASTER_URL` is set), plus `file`,
-`layer`, `next_layer`, `plot_seconds`, `estimate_seconds`, `percent` where they apply. Sends run in a thread with a 5 s
+`layer`, `plot_seconds`, `estimate_seconds`, `percent` where they apply. Sends run in a thread with a 5 s
 timeout and never delay a plot; the last result shows in Settings and each send is logged to `notify.log` (without the
 address).
 

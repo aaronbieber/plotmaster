@@ -790,6 +790,12 @@ def notify(event, title, message, **extra):
     threading.Thread(target=note_send, args=(event, title, message, extra, url), daemon=True).start()
 
 
+def observed(text):
+    """A page message without its advice: notifications report what happened, not what to do."""
+    text = text.replace(': press Cancel.', '.')
+    return re.sub(r' (Re-home before plotting|Press Cancel to stop)\.', '', text)
+
+
 def notify_fail(kind, text):
     """A plot failure is announced once per job; a homing or move failure each time."""
     with lock:
@@ -798,6 +804,7 @@ def notify_fail(kind, text):
                 return
             state['fail_sent'] = True
         j = state.get('job') or {}
+    text = observed(text)
     if kind == 'plot':
         notify('failed', 'Plotmaster: plot failed', text, file=j.get('file'), layer=j.get('layer'))
     else:
@@ -806,20 +813,16 @@ def notify_fail(kind, text):
 
 def notify_complete(name, key):
     try:
-        kind, layers = layer_groups(etree.parse(safe_file(name)).getroot())
-        keys = list(layers)
-        nxt = keys[keys.index(key) + 1] if key in keys and keys.index(key) + 1 < len(keys) else None
+        kind, _ = layer_groups(etree.parse(safe_file(name)).getroot())
     except Exception:  # noqa: BLE001
-        kind, nxt = 'none', None
+        kind = 'none'
     secs = int(state.get('ran', 0))
     t = ('%d:%02d:%02d' % (secs // 3600, secs % 3600 // 60, secs % 60)) if secs >= 3600 else '%d:%02d' % (secs // 60, secs % 60)
     if kind == 'none':
         title, msg = 'Plotmaster: plot complete', '%s is done. Plot time %s.' % (name, t)
-    elif nxt is not None:
-        title, msg = 'Plotmaster: layer %s done' % key, '%s, layer %s is done (plot time %s). Change the pen, then plot layer %s.' % (name, key, t, nxt)
     else:
-        title, msg = 'Plotmaster: plot complete', '%s, layer %s is done (plot time %s). That was the last layer.' % (name, key, t)
-    notify('complete', title, msg, file=name, layer=key, next_layer=nxt, plot_seconds=secs, estimate_seconds=state.get('est'))
+        title, msg = 'Plotmaster: layer %s done' % key, '%s, layer %s is done (plot time %s).' % (name, key, t)
+    notify('complete', title, msg, file=name, layer=key, plot_seconds=secs, estimate_seconds=state.get('est'))
 
 
 def monitor():
