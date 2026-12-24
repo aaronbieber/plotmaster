@@ -653,7 +653,6 @@ $('resume').onclick = async () => { const {j} = await api('/api/resume', {}); if
 $('plot').onclick = async () => {
   await saving;
   if (!info || $('plot').disabled) return;
-  if (!confirm('Plot ' + info.file + ', ' + (info.kind === 'none' ? 'whole drawing' : 'layer ' + layer) + '?\n\nCheck: the right pen is fitted, the paper is taped with its top-left corner at the home position, and your hand is near the hardware abort button.')) return;
   const {j} = await api('/api/plot', {file: info.file, layer: layer}); if (!j.ok) alert(j.message || j.error); poll();
 };
 $('refresh').onclick = loadFiles;

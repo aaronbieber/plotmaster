@@ -137,7 +137,7 @@ Applied by `tools/patch_engine.py`; without them the engine fails on a real boar
    error; the page tells you when it is needed. Tape the paper with its top-left corner at that spot.
 2. **Pick a file** in the Files panel. The newest is selected at first; your choice of file and layer is remembered in the
    browser. The State panel lists the layers, the page size and an approximate plot time per layer.
-3. **Pick a layer** and press **Plot**. Put the right pen in first. The page confirms before it moves.
+3. **Pick a layer** and press **Plot**. Put the right pen in first: it starts at once.
 4. **Pause** stops after the current move and lifts the pen (do not move the head by hand); **Resume** continues exactly
    where it stopped; **Cancel** kills the job, resets the board and lifts the pen, after which you must Home again.
 5. When a layer finishes the head returns to the home corner. Change the pen, pick the next layer, plot.
