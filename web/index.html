@@ -386,7 +386,7 @@ function updateStart() {
   $('sclear').style.display = sm && free ? '' : 'none';
   $('snote').textContent = !have ? '' : placing === 'start' ? 'Drag the green circle anywhere in the preview, usually onto scrap.'
     : !sm ? 'Off. Place one to have a spiral drawn just before every plot, to get a dry pen flowing.'
-    : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. Margin and pen offset do not move it.';
+    : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. The pen offset applies to it; the margin does not.';
 }
 function updateReg() {
   updateStart();

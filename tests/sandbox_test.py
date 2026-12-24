@@ -200,11 +200,13 @@ try:
     pts = [float(v) for v in withs[0].get('d').replace('M', '').replace('L', ' ').split()]
     k = float(withs.get('width')[:-2]) / float(withs.get('viewBox').split()[2])
     xs, ys = [v * k for v in pts[0::2]], [v * k for v in pts[1::2]]
-    check('spiral is first in the job, in place, not moved by the offset', withs[0].tag.endswith('path')
-          and abs(xs[0] - 300) < 0.01 and abs(ys[0] - 250) < 0.01 and max(xs) <= 305.01 and min(ys) >= 244.99, (xs[0], ys[0], k))
+    off = J('/api/layers?file=t.svg')[1]['offset']       # not inverted here, so the same as page directions
+    check('spiral is first in the job, moved by the pen offset', any(off) and withs[0].tag.endswith('path')
+          and abs(xs[0] - 300 - off[0]) < 0.01 and abs(ys[0] - 250 - off[1]) < 0.01 and max(xs) - min(xs) <= 10.01, (xs[0], ys[0], off))
     J('/api/reg/start', {'x': 403, 'y': 290}); J('/api/reg/start', {'size': 20})
     sm = J('/api/layers?file=t.svg')[1]['start']
-    check('a bigger spiral near the edge moves in', (sm['x'], sm['y'], sm['ok']) == (398, 285, True), sm)
+    check('a bigger spiral near the edge moves in', (sm['x'], sm['y']) == (398, 285), sm)
+    check('and is flagged if the pen offset carries it past the reach', sm['ok'] == (off[0] <= 0 and off[1] <= 0), (sm, off))
     J('/api/reg/start', {'remove': True})
     after = J('/api/layers?file=t.svg')[1]
     check('removed: off, shape remembered', after['start'] is None and after['spiral'] == {'turns': 3, 'size': 20}, after['spiral'])

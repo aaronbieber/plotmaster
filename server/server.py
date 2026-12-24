@@ -1004,14 +1004,16 @@ def start_mark():
     if not m:
         return None
     shape = spiral_shape()
-    r, (rx, ry) = shape['size'] / 2, reach()
-    ok = r - EDGE <= m['x'] <= rx - r + EDGE and r - EDGE <= m['y'] <= ry - r + EDGE
+    r, (rx, ry), (ox, oy) = shape['size'] / 2, reach(), reg_offset()
+    x, y = m['x'] + ox, m['y'] + oy       # where the carriage goes
+    ok = r - EDGE <= x <= rx - r + EDGE and r - EDGE <= y <= ry - r + EDGE
     return dict(m, ok=ok, **shape)
 
 
 def add_start(root, mark):
-    """Draw a spiral before anything else in the job, to get a dry pen flowing. It is a fixed spot on the bed
-    (scrap, usually): neither the margin nor the pen offset moves it."""
+    """Draw a spiral before anything else in the job, to get a dry pen flowing. It is a fixed spot (scrap, usually):
+    the margin does not move it, but the pen offset does, so every pen inks the same place."""
+    ox, oy = reg_offset()
     s = page_info(root)[2]
     vb = root.get('viewBox')
     minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
@@ -1020,7 +1022,7 @@ def add_start(root, mark):
     for i in range(steps + 1):
         f = i / steps
         a = f * mark['turns'] * 2 * math.pi
-        pts.append('%.5f %.5f' % (minx + (mark['x'] + r * f * math.cos(a)) / s, miny + (mark['y'] + r * f * math.sin(a)) / s))
+        pts.append('%.5f %.5f' % (minx + (mark['x'] + ox + r * f * math.cos(a)) / s, miny + (mark['y'] + oy + r * f * math.sin(a)) / s))
     path = etree.Element(SVGNS + 'path')
     path.set('d', 'M ' + ' L '.join(pts))
     path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))

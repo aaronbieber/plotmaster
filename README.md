@@ -181,8 +181,8 @@ Machine** are different: they are what the head cannot reach at the far ends.)
 Some pens dry at the tip while you swap or adjust them, so the first lines come out blank. In the **Start mark** panel
 (under Layout), press **Place start mark** and drag the green circle onto a piece of scrap. From then on every plot
 begins with that spiral, in the same job, so the pen goes straight from it to the drawing. **Turns** and **Size** (diameter,
-mm; 5 and 10 to start) shape it. There is one for the plotter; **remove mark** turns it off. It is a fixed spot on the bed:
-the paper margin and pen offset do not move it, and it may sit off the paper. A resumed plot does not repeat it.
+mm; 5 and 10 to start) shape it. There is one for the plotter; **remove mark** turns it off. It is a fixed spot: the paper
+margin does not move it, the pen offset does (as it does the drawing), and it may sit off the paper. A resumed plot does not repeat it.
 
 ## Pen swap
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
