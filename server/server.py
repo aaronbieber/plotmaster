@@ -308,7 +308,7 @@ class NotReady(Exception):
 
 
 def prep_cfg():
-    d = {'vpype_path': '', 'optimize': False, 'pipeline': PIPELINE, 'margin': 5.0, 'gap': 3.0}
+    d = {'vpype_path': '', 'optimize': False, 'pipeline': PIPELINE, 'gap': 3.0}
     d.update(CFG.get('prep') or {})
     return d
 
@@ -341,19 +341,16 @@ def vpype_argv(exe, pipeline, src, dst):
     return [exe, 'read', '--no-crop', src] + shlex.split(pipeline) + ['write', '--format', 'svg', dst]
 
 
-PAPER_KEYS = ('paper', 'orient', 'paper_w', 'paper_h')
-
-
 def loaded_paper():
     """What the operator has taped down: one setting for the machine, whichever drawing is selected."""
-    d = {'paper': model()['paper'], 'orient': 'landscape', 'paper_w': 297.0, 'paper_h': 210.0}
+    d = {'paper': model()['paper'], 'orient': 'landscape', 'paper_w': 297.0, 'paper_h': 210.0, 'margin': 0.0}
     d.update(CFG.get('paper') or {})
     return d
 
 
 def layout_of(name):
     c = prep_cfg()
-    d = {'tiling': False, 'rows': 1, 'cols': 1, 'copies': 1, 'margin': c['margin'], 'gap': c['gap'], 'rotate': False, 'optimize': None}
+    d = {'tiling': False, 'rows': 1, 'cols': 1, 'copies': 1, 'gap': c['gap'], 'rotate': False, 'optimize': None}
     d.update(LAYOUTS.get(name) or {})
     d.update(loaded_paper())
     return d
@@ -565,10 +562,10 @@ def layout_post(data):
                     raise ValueError('unknown orientation')
                 new_paper = {'paper': paper, 'orient': orient,
                              'paper_w': num(data.get('paper_w') or old['paper_w'], 20, 2000, 'paper width'),
-                             'paper_h': num(data.get('paper_h') or old['paper_h'], 20, 2000, 'paper height')}
+                             'paper_h': num(data.get('paper_h') or old['paper_h'], 20, 2000, 'paper height'),
+                             'margin': num(old['margin'] if data.get('margin') in (None, '') else data['margin'], 0, 200, 'margin')}
                 LAYOUTS[name] = {'tiling': bool(data.get('tiling')), 'rows': rows, 'cols': cols,
                                  'copies': int(num(data.get('copies') or rows * cols, 1, rows * cols, 'copies')),
-                                 'margin': num(data.get('margin'), 0, 200, 'margin'),
                                  'gap': num(data.get('gap'), 0, 100, 'gap'),
                                  'rotate': bool(data.get('rotate')), 'optimize': bool(data.get('optimize'))}
             except ValueError as e:
@@ -636,7 +633,7 @@ def info_for(name):
     kind, layers = layer_groups(root)
     out = []
     for key, gs in layers.items():
-        ck = (eff['tag'], key, tuple(reg_offset(name, key)), json.dumps(reg_mark(name), sort_keys=True))
+        ck = (eff['tag'], loaded_paper()['margin'], key, tuple(reg_offset(name, key)), json.dumps(reg_mark(name), sort_keys=True))
         if ck not in _bounds_cache:
             if len(_bounds_cache) > 500:
                 _bounds_cache.clear()
@@ -664,7 +661,7 @@ def info_for(name):
 
 def all_layers_root(name):
     """The whole prepared sheet, for the preview."""
-    return etree.parse(source_path(name)).getroot()
+    return add_margin(name, on_bed(etree.parse(source_path(name)).getroot()))
 
 
 # ---------------------------------------------------------------- notifications
@@ -873,8 +870,6 @@ def settings_post(data):
                 shlex.split(new['pipeline'])
                 if 'optimize' in prep:
                     new['optimize'] = bool(prep['optimize'])
-                if 'margin' in prep:
-                    new['margin'] = num(prep['margin'], 0, 200, 'margin')
                 if 'gap' in prep:
                     new['gap'] = num(prep['gap'], 0, 100, 'gap')
             except ValueError as e:
@@ -1006,9 +1001,27 @@ def add_cross(root, x, y, arm, off=(0.0, 0.0)):
     p.set('style', 'fill:none;stroke:#000000;stroke-width:%.4f' % (0.3 / s))
 
 
+def add_margin(name, root):
+    """Move an untiled drawing in from the home edges. (A tiled sheet has the margin built into it.)"""
+    m = loaded_paper()['margin']
+    if not m or is_tiled(layout_of(name)):
+        return root
+    s = page_info(root)[2]
+    g = etree.Element(SVGNS + 'g')
+    g.set('transform', 'translate(%.5f,%.5f)' % (m / s, m / s))
+    for c in list(root):
+        if isinstance(c.tag, str) and etree.QName(c).localname not in ('defs', 'style', 'metadata', 'namedview', 'title', 'desc'):
+            g.append(c)
+    for a in ('fill', 'stroke', 'stroke-width'):
+        if root.get(a):
+            g.set(a, root.get(a))
+    root.append(g)
+    return root
+
+
 def job_root(name, key):
     """The layer as it will be plotted: shifted by its offset, plus the origin mark if this layer carries it."""
-    root = on_bed(layer_svg(source_path(name), key))
+    root = add_margin(name, on_bed(layer_svg(source_path(name), key)))
     kind, layers = layer_groups(root)
     off = reg_offset(name, key)
     shift_layer(root, kind, layers, key, off[0], off[1])
@@ -1086,7 +1099,7 @@ def est_worker():
             eff = effective(name)
             if eff['tag'] != tag:
                 raise ValueError('the drawing or its layout changed')
-            root = on_bed(layer_svg(source_path(name), layer))
+            root = add_margin(name, on_bed(layer_svg(source_path(name), layer)))
             tmp = os.path.join(JOBS, 'estimate_tmp.svg')
             etree.ElementTree(root).write(tmp)
             out = subprocess.run(['nice', '-n', '19', PY, ESTIMATE, tmp, SETTINGS], cwd=BASE, capture_output=True,
@@ -1570,8 +1583,6 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, est_request(q.get('file')))
             elif u.path == '/api/preview':
                 root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
-                if not q.get('layer'):
-                    on_bed(root)
                 self.send(200, etree.tostring(preview_frame(root)), 'image/svg+xml')
             else:
                 self.send(404, {'error': 'not found'})

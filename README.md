@@ -152,7 +152,7 @@ others are hidden in a copy.
 **Pen up**, in the Connection panel, raises the pen.
 
 ## Tiling and vpype
-Tick **Enable tiling** (off by default) in the **Layout** panel to set columns, rows, number of copies, page margin, gap between copies and a 90° turn, per drawing.
+Tick **Enable tiling** (off by default) in the **Layout** panel to set columns, rows, number of copies, gap between copies and a 90° turn, per drawing.
 With more than one place (or a turn) the copies are laid out on an A3 landscape sheet (420 x 297 mm), and layer 1 of
 every copy becomes one layer, and so on. Copies past the pen's reach are outlined in red and block the layer. The source
 SVG is never changed. Art outside every layer of a layered drawing would be plotted with every pen; the panel warns.
@@ -171,6 +171,10 @@ remembered per drawing). The default is A3 landscape. The preview always shows e
 can reach; the dashed red line is where the paper or the reach ends, and art past it is blocked. Every job is handed to
 the engine on one A3 landscape page with the drawing's top-left corner at its own, so portrait and small pages plot where
 the preview shows them (the engine would otherwise turn or clip them).
+
+**Margin from the home edges** (in the same panel) moves every plot, tiled or not, in from the paper's top and left
+edges. Like the paper it is one setting for the plotter; the default is 0. (The X and Y margins under **Settings,
+Machine** are different: they are what the head cannot reach at the far ends.)
 
 ## Layer registration
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens

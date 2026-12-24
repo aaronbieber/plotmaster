@@ -256,14 +256,24 @@ try:
     J('/api/plot', {'file': 'c.svg', 'layer': '2'}); s = idle()
     check('tiled layer plots', s['msg'].startswith('Done') and open(DATA + '/jobs/job.svg').read().count('scale(0.5') == 10, s['msg'])
 
+    # the home margin moves untiled drawings too, and belongs to the plotter
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 4, 'gap': 3})
+    b = J('/api/layers?file=c.svg')[1]['layers'][0]['bounds']
+    check('margin moves an untiled drawing', [round(v) for v in b] == [6, 6, 106, 66], b)   # 4 margin + 2 offset
+    check('margin applies to other drawings', J('/api/layers?file=t.svg')[1]['layers'][0]['bounds'][0] == 23)
+    check('margin shows in the preview', 'translate(8.00000,8.00000)' in call('/api/preview?file=c.svg')[1].decode())
+    J('/api/layout', {'file': 'c.svg', 'reset': True})
+    check('reset keeps the margin', J('/api/layers?file=c.svg')[1]['layout']['margin'] == 4)
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3})
+
     # paper: the smaller of the sheet and the reach is what counts
     i = J('/api/layers?file=c.svg')[1]
     check('default paper is A3 landscape, reach is the limit', i['limits'] == {'x': 408, 'y': 295}, i['limits'])
-    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
     i = J('/api/layers?file=c.svg')[1]
     check('art past the paper is blocked and said so', i['limits'] == {'x': 90, 'y': 200} and not i['layers'][0]['ok'] and 'the paper ends at 90.0' in i['layers'][0]['why'][0], i['layers'][0])
     check('mark must sit on the paper', J('/api/reg/mark', {'file': 'c.svg', 'layer': '1', 'x': 100, 'y': 50})[0] == 409)
-    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
     i = J('/api/layers?file=c.svg')[1]
     check('portrait paper', i['limits'] == {'x': 105, 'y': 148} and i['layers'][0]['ok'], i['limits'])
     pv = call('/api/preview?file=c.svg&layer=1')[1].decode()
@@ -276,7 +286,7 @@ try:
     check('the loaded paper applies to every drawing', J('/api/layers?file=t.svg')[1]['limits'] == {'x': 105, 'y': 148})
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     check('resetting a layout leaves the paper', J('/api/layers?file=c.svg')[1]['limits'] == {'x': 105, 'y': 148})
-    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'a3', 'orient': 'landscape'})
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a3', 'orient': 'landscape'})
     J('/api/layout', {'file': 'c.svg', 'reset': True})
 
     # vpype, with a stand-in that copies its input

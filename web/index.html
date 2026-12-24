@@ -79,6 +79,7 @@
   #stage { position:relative; background:#fff; border:1px solid var(--line); overflow:hidden; aspect-ratio:410 / 297; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; color:var(--mut); }
   .row select { flex:1; max-width:240px; padding:4px; font:inherit; }
+  .row input { width:74px; padding:5px 6px; border:1px solid #ccc; border-radius:3px; font:inherit; text-align:right; }
   #stage img { display:block; width:100%; }
   #stage svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   .spin { display:inline-block; width:11px; height:11px; border:2px solid #cfcfcf; border-top-color:var(--acc); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px; }
@@ -143,7 +144,7 @@
           <input id="vp_pipe" type="text" autocomplete="off" spellcheck="false">
           <label class="chk"><input type="checkbox" id="vp_on"><span>Optimize by default<small>Each drawing can be switched in the Layout panel.</small></span></label>
           <div class="sub">Tiling defaults</div>
-          <div class="grid2"><label>Margin mm <input id="d_margin" type="number" min="0" step="0.5"></label><label>Gap mm <input id="d_gap" type="number" min="0" step="0.5"></label></div>
+          <div class="grid2"><label>Gap mm <input id="d_gap" type="number" min="0" step="0.5"></label></div>
           <div class="btns"><button id="vp_save">Save</button><button id="vp_test">Test vpype</button></div>
           <div class="note" id="vp_res"></div>
         </div>
@@ -232,20 +233,21 @@
           <label>Width mm <input id="l_paper_w" type="number" min="20" step="0.5"></label>
           <label>Height mm <input id="l_paper_h" type="number" min="20" step="0.5"></label>
         </div>
+        <label class="row">Margin from the home edges (mm) <input id="l_margin" type="number" min="0" step="0.5"></label>
+        <label class="chkline" style="margin-top:0"><input type="checkbox" id="l_opt"> Optimize paths with vpype</label>
+        <hr>
         <label class="chkline" style="margin-top:0"><input type="checkbox" id="l_tiling"> Enable tiling</label>
         <div id="l_fields" style="display:none">
         <div class="grid2">
           <label>Columns <input id="l_cols" type="number" min="1" max="20" step="1"></label>
           <label>Rows <input id="l_rows" type="number" min="1" max="20" step="1"></label>
           <label>Copies <input id="l_copies" type="number" min="1" step="1"></label>
-          <label>Margin mm <input id="l_margin" type="number" min="0" step="0.5"></label>
           <label>Gap mm <input id="l_gap" type="number" min="0" step="0.5"></label>
         </div>
         <label class="chkline"><input type="checkbox" id="l_rotate"> Rotate each copy 90&deg;</label>
         <div class="note">Copies start at the paper's top-left corner, one layer per pen.</div>
         </div>
-        <label class="chkline"><input type="checkbox" id="l_opt"> Optimize paths with vpype</label>
-        <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing (the paper size stays)">Reset</button></div>
+        <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing (the paper and margin stay)">Reset</button></div>
         <div class="note warn" id="l_warn"></div>
       </div>
     </div>
@@ -321,7 +323,7 @@ async function poll() {
     $('resume').style.display = j.paused ? '' : 'none';
     $('abort').disabled = !(j.busy || j.paused);
     document.body.classList.toggle('locked', locked());
-    $('l_apply').disabled = $('l_reset').disabled = $('l_tiling').disabled = $('l_opt').disabled = $('l_paper').disabled = $('l_orient').disabled = $('l_paper_w').disabled = $('l_paper_h').disabled = locked();
+    $('l_apply').disabled = $('l_reset').disabled = $('l_tiling').disabled = $('l_opt').disabled = $('l_paper').disabled = $('l_orient').disabled = $('l_paper_w').disabled = $('l_paper_h').disabled = $('l_margin').disabled = locked();
     // follow the running job
     if (j.job && locked() && (curFile !== j.job.file || String(layer) !== String(j.job.layer))) {
       curFile = j.job.file; wantLayer = String(j.job.layer); markFile(); loadLayers();
@@ -501,7 +503,7 @@ const applyLayout = () => { if (curFile) postLayout({paper: $('l_paper').value, 
 $('l_apply').onclick = applyLayout;
 // with tiling off a change applies at once; with tiling on it waits for Apply
 const paperChanged = () => { showPaper(); if (!$('l_tiling').checked) applyLayout(); else updatePlot(); };
-for (const k of ['paper', 'orient', 'paper_w', 'paper_h']) $('l_' + k).onchange = paperChanged;
+for (const k of ['paper', 'orient', 'paper_w', 'paper_h', 'margin']) $('l_' + k).onchange = paperChanged;
 $('l_tiling').onchange = () => { showTiling($('l_tiling').checked); applyLayout(); };
 $('l_opt').onchange = () => { if (!$('l_tiling').checked) applyLayout(); else updatePlot(); };   // with tiling on it waits for Apply
 for (const k of ['cols', 'rows', 'copies', 'margin', 'gap', 'rotate']) $('l_' + k).addEventListener('input', () => updatePlot());
@@ -548,11 +550,11 @@ function showPlotter(p) {
 function showPrep(p) {
   $('vp_found').textContent = p.version ? 'Found: ' + p.version + ' at ' + p.found : 'Not found. Install it, or give its path below.';
   $('vp_path').value = p.vpype_path; $('vp_pipe').value = p.pipeline; $('vp_on').checked = p.optimize;
-  $('d_margin').value = p.margin; $('d_gap').value = p.gap;
+  $('d_gap').value = p.gap;
 }
 $('vp_save').onclick = async () => {
   $('vp_res').textContent = 'Saving…';
-  const {ok, j} = await api('/api/settings', {prep: {vpype_path: $('vp_path').value, pipeline: $('vp_pipe').value, optimize: $('vp_on').checked, margin: $('d_margin').value, gap: $('d_gap').value}});
+  const {ok, j} = await api('/api/settings', {prep: {vpype_path: $('vp_path').value, pipeline: $('vp_pipe').value, optimize: $('vp_on').checked, gap: $('d_gap').value}});
   if (!ok) { $('vp_res').textContent = j.message || j.error || 'Not saved'; return; }
   showPrep(j.prep); $('vp_res').textContent = 'Saved.'; layFor = null; loadLayers();
 };
