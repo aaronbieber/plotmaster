@@ -201,6 +201,70 @@ try:
     check('milestones and an unattended stall alert', ev.count('milestone') == 2 and ev.count('failed') == 1, ev)
     J('/api/abort', {}); idle(); os.remove(T + '/slow')
     check('cancel by the user sends nothing', events() == [])
+
+    # tiling: copies on an A3 sheet, one layer per pen, its own registration
+    write(DRAW + '/c.svg', '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="100mm" height="60mm" viewBox="0 0 200 120">
+<g inkscape:groupmode="layer" inkscape:label="1" id="a"><path d="M 0 0 L 200 120" style="stroke:#000"/></g>
+<g inkscape:groupmode="layer" inkscape:label="2" id="b"><path d="M 20 20 L 40 40" style="stroke:#000"/></g>
+</svg>''')
+    J('/api/home', {}); idle()
+    i = J('/api/layers?file=c.svg')[1]
+    check('untiled drawing keeps its page', i['page_w'] == 100 and not i['tiled'], i)
+    J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 2, 'y': 2})
+    lay = {'file': 'c.svg', 'tiling': True, 'rows': 2, 'cols': 3, 'copies': 5, 'margin': 5, 'gap': 3, 'rotate': False, 'optimize': False}
+    check('layout saved', J('/api/layout', lay)[0] == 200)
+    i = J('/api/layers?file=c.svg')[1]
+    check('sheet is A3 landscape with 5 copies', i['page_w'] == 420 and len(i['tiles']) == 5 and len(i['layers']) == 2, i)
+    b = i['layers'][0]['bounds']
+    check('layer 1 spans every copy', [round(v) for v in b] == [5, 5, 311, 128], b)
+    check('tiled layout has its own offsets', i['layers'][0]['offset'] == [0.0, 0.0], i['layers'][0])
+    pv = call('/api/preview?file=c.svg&layer=1')[1].decode()
+    check('one group per layer, a tile per copy', pv.count('inkscape:label="1"') == 1 and pv.count('scale(0.5') == 10, pv[:400])
+    J('/api/layout', dict(lay, tiling=False))
+    off = J('/api/layers?file=c.svg')[1]
+    check('tiling off keeps the values but not the sheet', off['page_w'] == 100 and not off['tiled'] and off['layout']['cols'] == 3, off)
+    J('/api/layout', lay)
+    check('source file unchanged', 'translate' not in open(DRAW + '/c.svg').read())
+    J('/api/layout', dict(lay, rotate=True, cols=4, rows=1, copies=4))
+    b = J('/api/layers?file=c.svg')[1]['layers'][0]['bounds']
+    check('rotated copies', [round(v) for v in b] == [5, 5, 254, 105], b)
+    J('/api/layout', dict(lay, cols=5, copies=10))
+    l1 = J('/api/layers?file=c.svg')[1]['layers'][0]
+    check('copies past the reach block the layer', not l1['ok'], l1)
+    check('more copies than places refused', J('/api/layout', dict(lay, copies=7))[0] == 409)
+    J('/api/layout', lay)
+    J('/api/home', {}); idle(); got.clear()
+    J('/api/plot', {'file': 'c.svg', 'layer': '2'}); s = idle()
+    check('tiled layer plots', s['msg'].startswith('Done') and open(DATA + '/jobs/job.svg').read().count('scale(0.5') == 10, s['msg'])
+
+    # vpype, with a stand-in that copies its input
+    stub = os.path.join(T, 'vpype')
+    write(stub, '''#!/bin/sh
+[ "$1" = --version ] && { echo "vpype 9.9"; exit 0; }
+echo "VPYPE $@" >> %s
+[ -e %s/failvp ] && { echo "bad pipeline" >&2; exit 1; }
+src=$3; for a in "$@"; do dst=$a; done; cp "$src" "$dst"
+''' % (LOG, T), 0o755)
+    c, r = J('/api/settings', {'prep': {'vpype_path': stub}})
+    check('vpype path set and detected', c == 200 and r['prep']['version'] == 'vpype 9.9', r.get('prep'))
+    check('vpype test button', J('/api/settings/vpype', {})[1]['ok'])
+    J('/api/layout', dict(lay, optimize=True))
+    i = J('/api/layers?file=c.svg')[1]
+    time.sleep(2); i = J('/api/layers?file=c.svg')[1]
+    check('optimized sheet becomes ready', i['optimized'] and len(i['layers']) == 2, i)
+    check('pipeline passed to vpype', 'linemerge linesimplify reloop linesort write' in calls())
+    open(T + '/failvp', 'w').close()
+    J('/api/settings', {'prep': {'pipeline': 'linesort'}})
+    J('/api/layers?file=c.svg'); time.sleep(2); i = J('/api/layers?file=c.svg')[1]
+    check('vpype failure is reported', i.get('error') == 'bad pipeline', i)
+    check('plot refused without a prepared sheet', J('/api/plot', {'file': 'c.svg', 'layer': '1'})[0] == 409)
+    os.remove(T + '/failvp')
+    J('/api/settings', {'prep': {'vpype_path': '/nonexistent', 'pipeline': 'linemerge linesort'}})
+    i = J('/api/layers?file=c.svg')[1]
+    check('without vpype the sheet still tiles, with a warning', len(i['layers']) == 2 and not i['optimized'] and i['warnings'], i)
+    J('/api/layout', {'file': 'c.svg', 'reset': True})
+    i = J('/api/layers?file=c.svg')[1]
+    check('reset restores the drawing and its offsets', i['page_w'] == 100 and i['layers'][0]['offset'] == [2.0, 2.0], i)
 finally:
     srv.terminate(); recv.shutdown(); shutil.rmtree(T, ignore_errors=True)
 print('\n%d check(s) failed' % len(fails) if fails else '\nall checks passed')

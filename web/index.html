@@ -27,6 +27,7 @@
   hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
   .sig { display:inline-flex; gap:1px; align-items:flex-end; height:13px; margin-right:5px; }
   .sig i { display:block; width:3px; background:#333; } .sig.off i { background:#bbb; }
+  .panel > h2 .ic.sig { display:inline-flex; justify-content:center; vertical-align:-1px; }   /* bars side by side, not stacked */
   button { font:inherit; padding:6px 14px; border:1px solid #ccc; background:linear-gradient(#fff,#e6e6e6); border-radius:3px; cursor:pointer; color:#333; }
   button:hover:not(:disabled) { background:linear-gradient(#fff,#d9d9d9); }
   button:disabled { opacity:.5; cursor:not-allowed; }
@@ -37,7 +38,7 @@
   .bar { height:22px; background:#e8e8e8; border-radius:3px; overflow:hidden; margin-top:8px; position:relative; }
   .bar > div { height:100%; width:0; background:linear-gradient(#1a85ef,#0757b3); transition:width .6s; }
   @property --p { syntax:'<percentage>'; inherits:false; initial-value:0%; }
-  /* the number is white over the blue fill and dark over the grey, switching exactly at the fill's edge */
+  /* the number is white over the blue fill and dark over the gray, switching exactly at the fill's edge */
   .bar > span { position:absolute; inset:0; text-align:center; line-height:22px; font-weight:600; color:transparent;
     background:linear-gradient(90deg,#fff var(--p),#1b1b1b var(--p)); -webkit-background-clip:text; background-clip:text; transition:--p .6s; }
   .layers { margin:8px 0 2px; }
@@ -57,6 +58,21 @@
   .file .n { color:#2c7a3a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .file .m { color:var(--mut); font-size:12px; }
   .note { color:var(--mut); font-size:12.5px; margin:8px 0 0; }
+  .note.warn { color:#8a5a00; }
+  #stage.prep { background:linear-gradient(45deg, #ececec 25%, #fafafa 25% 50%, #ececec 50% 75%, #fafafa 75%) 0 0 / 113.137px 113.137px; animation:stripes 4s linear infinite; }
+  @keyframes stripes { to { background-position:113.137px 0; } }
+  #stage.prep img, #stage.prep svg { visibility:hidden; }
+  #l_fields { margin-top:10px; }
+  #plotnote { min-height:1.45em; text-align:center; }
+  .below { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; align-items:start; }
+  .below .panel { margin:0; }
+  @media (max-width:1100px) { .below { grid-template-columns:1fr; } }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }
+  .grid2 label { display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--mut); }
+  .grid2 input[type=number] { width:74px; padding:5px 6px; border:1px solid #ccc; border-radius:3px; font:inherit; text-align:right; }
+  .chkline { display:flex; gap:8px; align-items:center; margin-top:8px; cursor:pointer; }
+  #vp_path, #vp_pipe { width:100%; padding:6px 8px; border:1px solid #ccc; border-radius:3px; font:inherit; }
+  .tabs label { margin-left:14px; font-size:12.5px; color:var(--mut); cursor:pointer; }
   .tabs { display:flex; border-bottom:1px solid var(--line); }
   .tabs div { padding:10px 18px; background:#fff; border:1px solid var(--line); border-bottom:1px solid #fff; margin-bottom:-1px; border-radius:3px 3px 0 0; }
   .view { background:#fff; border:1px solid var(--line); border-top:0; padding:16px; }
@@ -110,6 +126,22 @@
           <div class="note" id="m_res"></div>
         </div>
       </section>
+      <section class="sec" style="margin-top:14px">
+        <h3>Drawing preparation</h3>
+        <div class="in">
+          <div class="sub">vpype</div>
+          <div class="note" id="vp_found" style="margin:2px 0 6px"></div>
+          <label for="vp_path">Path (leave empty to find it automatically)</label>
+          <input id="vp_path" type="text" autocomplete="off" spellcheck="false">
+          <label for="vp_pipe">Commands run on each drawing</label>
+          <input id="vp_pipe" type="text" autocomplete="off" spellcheck="false">
+          <label class="chk"><input type="checkbox" id="vp_on"><span>Optimize by default<small>Each drawing can be switched in the Layout panel.</small></span></label>
+          <div class="sub">Tiling defaults</div>
+          <div class="grid2"><label>Margin mm <input id="d_margin" type="number" min="0" step="0.5"></label><label>Gap mm <input id="d_gap" type="number" min="0" step="0.5"></label></div>
+          <div class="btns"><button id="vp_save">Save</button><button id="vp_test">Test vpype</button></div>
+          <div class="note" id="vp_res"></div>
+        </div>
+      </section>
       <section class="sec nest" style="margin-top:14px">
         <h3>Notifications</h3>
         <div class="in">
@@ -152,19 +184,6 @@
         <div class="kv">Uploaded: <b id="sup">–</b></div>
         <div class="kv">Page: <b id="spage">–</b></div>
         <div class="layers" id="layers"><div class="layer ph"><div><b>Pick a drawing in the list below.</b><small>&nbsp;</small></div></div></div>
-        <div class="note" id="plotnote"></div>
-        <hr>
-        <div class="kv"><b>Registration</b> <a class="lnk" id="rclear" style="display:none;margin-left:8px">remove mark</a></div>
-        <div class="reg">
-          <label>X offset <input id="regx" type="number" step="0.1" value="0"> mm</label>
-          <label>Y offset <input id="regy" type="number" step="0.1" value="0"> mm</label>
-        </div>
-        <div class="btns">
-          <button id="rplace" title="Drop the origin mark on the preview, then drag it to a clear spot">Place mark</button>
-          <button id="rmove" title="Pen-up move to the mark plus the offset, no homing">Move to mark</button>
-          <button id="rtest" title="Draw a small cross at the mark plus the offset, with the pen that is fitted">Draw test mark</button>
-        </div>
-        <div class="note" id="regnote"></div>
         <hr>
         <div class="kv">Approx. total plot time: <b id="pest">–</b></div>
         <div class="kv">Plot time: <b id="ptime">–</b></div>
@@ -177,6 +196,7 @@
           <button id="resume" class="primary" style="display:none">Resume</button>
           <button id="abort" disabled>Cancel</button>
         </div>
+        <div class="note" id="plotnote"></div>
       </div>
     </div>
 
@@ -191,10 +211,47 @@
   </div>
 
   <div>
-    <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span></div></div>
+    <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
       <p class="note">Dashed red line: the limit of what the pen can reach (x %%MAX_X%% mm, y %%MAX_Y%% mm from the top-left home corner). Anything past it is blocked.</p>
+    </div>
+    <div class="below">
+    <div class="panel" id="laypanel">
+      <h2><span class="ic">&#9638;</span> Layout</h2>
+      <div class="body">
+        <label class="chkline" style="margin-top:0"><input type="checkbox" id="l_tiling"> Enable tiling</label>
+        <div id="l_fields" style="display:none">
+        <div class="grid2">
+          <label>Columns <input id="l_cols" type="number" min="1" max="20" step="1"></label>
+          <label>Rows <input id="l_rows" type="number" min="1" max="20" step="1"></label>
+          <label>Copies <input id="l_copies" type="number" min="1" step="1"></label>
+          <label>Margin mm <input id="l_margin" type="number" min="0" step="0.5"></label>
+          <label>Gap mm <input id="l_gap" type="number" min="0" step="0.5"></label>
+        </div>
+        <label class="chkline"><input type="checkbox" id="l_rotate"> Rotate each copy 90&deg;</label>
+        <div class="note">Copies go on an A3 landscape sheet, one layer per pen.</div>
+        </div>
+        <label class="chkline"><input type="checkbox" id="l_opt"> Optimize paths with vpype</label>
+        <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing">Reset</button></div>
+        <div class="note warn" id="l_warn"></div>
+      </div>
+    </div>
+    <div class="panel" id="regpanel">
+      <h2><span class="ic">&#10011;</span> Registration <span class="tools" style="font-size:13px"><a class="lnk" id="rclear" style="display:none">remove mark</a></span></h2>
+      <div class="body">
+        <div class="reg">
+          <label>X offset <input id="regx" type="number" step="0.1" value="0"> mm</label>
+          <label>Y offset <input id="regy" type="number" step="0.1" value="0"> mm</label>
+        </div>
+        <div class="btns">
+          <button id="rplace" title="Drop the origin mark on the preview, then drag it to a clear spot">Place mark</button>
+          <button id="rmove" title="Pen-up move to the mark plus the offset, no homing">Move to mark</button>
+          <button id="rtest" title="Draw a small cross at the mark plus the offset, with the pen that is fitted">Draw test mark</button>
+        </div>
+        <div class="note" id="regnote"></div>
+      </div>
+    </div>
     </div>
   </div>
 </main>
@@ -248,12 +305,13 @@ async function poll() {
     $('resume').style.display = j.paused ? '' : 'none';
     $('abort').disabled = !(j.busy || j.paused);
     document.body.classList.toggle('locked', locked());
+    $('l_apply').disabled = $('l_reset').disabled = $('l_tiling').disabled = $('l_opt').disabled = locked();
     // follow the running job
     if (j.job && locked() && (curFile !== j.job.file || String(layer) !== String(j.job.layer))) {
       curFile = j.job.file; wantLayer = String(j.job.layer); markFile(); loadLayers();
     }
     updatePlot();
-  } catch(e) { $('navinfo').textContent = 'No answer from Plotmaster.'; }
+  } catch(e) { $('navinfo').textContent = 'No answer from Plotmaster.'; st.offline = true; updatePlot(); }
 }
 let est = {}, estFor = null, estTimer = null;
 function showEst() {
@@ -268,7 +326,8 @@ async function loadEstimate() {
   clearTimeout(estTimer);
   if (!curFile) return;
   const name = curFile;
-  if (estFor !== name) { est = {}; estFor = name; }
+  const key = name + ' ' + (info && info.tag);
+  if (estFor !== key) { est = {}; estFor = key; }
   showEst();
   const {ok, j} = await api('/api/estimate?file=' + encodeURIComponent(name));
   if (name !== curFile) return;
@@ -293,9 +352,24 @@ function updateReg() {
 function updatePlot() {
   updateReg();
   const lay = info && info.layers.find(l => l.key === layer);
-  const ok = lay && lay.ok && st.homed && !st.busy && !st.paused && st.port;
-  $('plot').disabled = !ok;
-  $('plotnote').textContent = !lay ? '' : !lay.ok ? 'Blocked: '+lay.why.join('; ') : locked() ? '' : !st.homed ? 'Home the head first.' : '';
+  const why = whyNoPlot(lay);
+  $('plot').disabled = !!why;
+  $('plotnote').textContent = why;
+}
+const BUSY = {plot: 'A plot is running.', home: 'The head is homing.', abort: 'Cancelling the plot.', penup: 'Lifting the pen.', move: 'The head is moving.', test: 'Drawing the test mark.'};
+function whyNoPlot(lay) {
+  if (st.offline) return 'No answer from Plotmaster.';
+  if (st.paused) return 'A plot is paused: Resume or Cancel it first.';
+  if (st.busy) return BUSY[st.busy] || 'The plotter is busy.';
+  if (!curFile) return 'There is no drawing to plot.';
+  if (prepState === 'preparing') return 'The drawing is still being prepared.';
+  if (prepState === 'error') return 'The drawing could not be prepared: see the vpype error above.';
+  if (!lay) return 'The drawing is not loaded yet.';
+  if (unapplied()) return 'Tiling values were changed but not applied: press Apply.';
+  if (!lay.ok) return 'Layer blocked: ' + lay.why.join('; ') + '.';
+  if (!st.port) return 'The plotter is not connected.';
+  if (!st.homed) return 'The head is not homed: press Home.';
+  return '';
 }
 
 function fmtDate(sec) {
@@ -328,11 +402,25 @@ function drawFiles() {
     box.appendChild(d);
   });
 }
-async function loadLayers() {
+async function loadLayers(quiet) {
   const name = curFile; if (!name) return;
-  layerMsg('Reading…');
+  clearTimeout(prepTimer);
+  if (info && info.file !== name) { info = null; prepState = ''; updatePlot(); }
+  if (!quiet && !info) layerMsg('Reading…');    // a reload of the same drawing keeps what is on screen
   const {ok, j} = await api('/api/layers?file=' + encodeURIComponent(name));
-  if (!ok) { layerMsg('Could not read this file.'); return; }
+  if (!ok) { info = null; setPreparing(false); layerMsg('Could not read this file.'); return; }
+  if (name !== curFile) return;
+  showLayout(j);
+  clearTimeout(prepTimer);
+  prepState = j.preparing ? 'preparing' : j.error ? 'error' : '';
+  setPreparing(!!j.preparing);
+  if (prepState) {
+    info = null; layer = null; layerMsg(j.preparing ? 'Preparing with vpype…' : 'vpype failed: ' + j.error);
+    $('sfile').textContent = name; $('sup').textContent = $('spage').textContent = '–';
+    $('pv').removeAttribute('src'); $('ov').innerHTML = ''; $('pvinfo').textContent = '— ' + name; $('pest').textContent = '–'; updatePlot();
+    if (j.preparing) prepTimer = setTimeout(() => { if (name === curFile) loadLayers(true); }, 2000);
+    return;
+  }
   info = j; layer = j.layers.length ? j.layers[0].key : null;
   if (wantLayer !== null && j.layers.some(l => String(l.key) === wantLayer)) layer = j.layers.find(l => String(l.key) === wantLayer).key;
   wantLayer = null;
@@ -359,14 +447,48 @@ function drawLayers() {
   });
   setRegInputs(); updatePlot();
 }
+let prepTimer = null, layFor = null, prepState = '', shownForm = '';
+function setPreparing(on) {
+  $('stage').classList.toggle('prep', on);
+  if (on) $('stage').style.aspectRatio = '420 / 297';
+}
+const formValues = () => JSON.stringify([...['cols', 'rows', 'copies', 'margin', 'gap'].map(k => +$('l_' + k).value), $('l_rotate').checked, $('l_opt').checked]);
+const unapplied = () => $('l_tiling').checked && shownForm !== '' && formValues() !== shownForm;
+function showTiling(on) { $('l_fields').style.display = on ? '' : 'none'; $('l_btns').style.display = on ? '' : 'none'; }
+function showLayout(j) {
+  const l = j.layout, key = j.file + JSON.stringify(l) + j.optimized;
+  $('l_warn').textContent = (j.warnings || []).join(' ');
+  if (layFor === key) return;       // don't overwrite what is being typed
+  layFor = key;
+  for (const k of ['cols', 'rows', 'copies', 'margin', 'gap']) $('l_' + k).value = l[k];
+  $('l_rotate').checked = l.rotate;
+  $('l_opt').checked = l.optimize === null ? j.optimized || (j.warnings || []).some(w => /vpype was not found/.test(w)) : l.optimize;
+  $('l_tiling').checked = l.tiling; showTiling(l.tiling); shownForm = formValues();
+}
+const fullGrid = () => { $('l_copies').value = Math.max(1, (+$('l_cols').value || 1) * (+$('l_rows').value || 1)); };
+$('l_cols').oninput = $('l_rows').oninput = fullGrid;
+async function postLayout(body) {
+  const {ok, j} = await api('/api/layout', Object.assign({file: curFile}, body));
+  if (!ok) { alert(j.message || j.error || 'Not saved'); return; }
+  layFor = null; placing = false; info = null; loadLayers();
+}
+const applyLayout = () => { if (curFile) postLayout({tiling: $('l_tiling').checked, rows: $('l_rows').value, cols: $('l_cols').value,
+  copies: $('l_copies').value, margin: $('l_margin').value, gap: $('l_gap').value, rotate: $('l_rotate').checked, optimize: $('l_opt').checked}); };
+$('l_apply').onclick = applyLayout;
+$('l_tiling').onchange = () => { showTiling($('l_tiling').checked); applyLayout(); };
+$('l_opt').onchange = () => { if (!$('l_tiling').checked) applyLayout(); else updatePlot(); };   // with tiling on it waits for Apply
+for (const k of ['cols', 'rows', 'copies', 'margin', 'gap', 'rotate']) $('l_' + k).addEventListener('input', () => updatePlot());
+$('l_reset').onclick = () => { if (curFile) postLayout({reset: true}); };
+$('pvall').onchange = () => showPreview();
 function showPreview() {
   if (!info || layer === null) return;
-  $('pv').src = '/api/preview?file=' + encodeURIComponent(info.file) + '&layer=' + encodeURIComponent(layer) + '&t=' + Date.now();
+  const all = $('pvall').checked;
+  $('pv').src = '/api/preview?file=' + encodeURIComponent(info.file) + (all ? '' : '&layer=' + encodeURIComponent(layer)) + '&t=' + Date.now();
   const W = info.page_w, H = info.page_h, lx = info.limits.x, ly = info.limits.y;
   $('stage').style.aspectRatio = W + ' / ' + H;
   $('ov').setAttribute('viewBox', '0 0 ' + W + ' ' + H);
   drawOv();
-  $('pvinfo').textContent = '— ' + info.file + (info.kind === 'none' ? '' : ', layer ' + layer);
+  $('pvinfo').textContent = '— ' + info.file + (all ? ', all layers' : info.kind === 'none' ? '' : ', layer ' + layer);
 }
 
 // ---- settings: machine speeds and pen lift, notification webhook and events
@@ -385,12 +507,24 @@ function showMachine(m) {
 }
 async function loadSettings() {
   const {j} = await api('/api/settings');
-  showMachine(j.machine);
+  showMachine(j.machine); showPrep(j.prep);
   $('wh_cur').textContent = j.url_set ? 'Saved: ' + j.url_masked : 'No address saved yet.';
   document.querySelectorAll('#setov [data-ev]').forEach(c => { c.checked = !!j.events[c.dataset.ev]; });
   $('wh_res').textContent = j.last ? 'Last message (' + j.last.event + '): ' + (j.last.ok ? 'sent, ' : 'FAILED, ') + j.last.detail + ' at ' + new Date(j.last.t * 1000).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'}).toLowerCase() : '';
   $('wh_test').disabled = $('wh_clear').disabled = !j.url_set;
 }
+function showPrep(p) {
+  $('vp_found').textContent = p.version ? 'Found: ' + p.version + ' at ' + p.found : 'Not found. Install it, or give its path below.';
+  $('vp_path').value = p.vpype_path; $('vp_pipe').value = p.pipeline; $('vp_on').checked = p.optimize;
+  $('d_margin').value = p.margin; $('d_gap').value = p.gap;
+}
+$('vp_save').onclick = async () => {
+  $('vp_res').textContent = 'Saving…';
+  const {ok, j} = await api('/api/settings', {prep: {vpype_path: $('vp_path').value, pipeline: $('vp_pipe').value, optimize: $('vp_on').checked, margin: $('d_margin').value, gap: $('d_gap').value}});
+  if (!ok) { $('vp_res').textContent = j.message || j.error || 'Not saved'; return; }
+  showPrep(j.prep); $('vp_res').textContent = 'Saved.'; layFor = null; loadLayers();
+};
+$('vp_test').onclick = async () => { $('vp_res').textContent = 'Testing…'; const {j} = await api('/api/settings/vpype', {vpype_path: $('vp_path').value, pipeline: $('vp_pipe').value}); $('vp_res').textContent = j.message || j.error || ''; };
 $('gear').onclick = () => { $('setov').style.display = 'flex'; loadSettings(); };
 $('setclose').onclick = () => { $('setov').style.display = 'none'; };
 $('setov').onclick = e => { if (e.target === $('setov')) $('setov').style.display = 'none'; };
@@ -420,6 +554,7 @@ function drawOv() {
   const W = info.page_w, H = info.page_h, lx = info.limits.x, ly = info.limits.y;
   let h = '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="none" stroke="#999" stroke-width="0.6"/>' +
     '<rect x="0" y="0" width="' + Math.min(lx, W) + '" height="' + Math.min(ly, H) + '" fill="none" stroke="#c01c28" stroke-width="0.7" stroke-dasharray="4 3"/>';
+  for (const [x, y, w, t] of info.tiles || []) h += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + t + '" fill="none" stroke="' + (x + w > lx || y + t > ly ? '#c01c28' : '#999') + '" stroke-width="0.3"/>';
   if (placing && mpos) h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
     '<circle r="7" fill="#0b6fd122" stroke="#0b6fd1" stroke-width="0.4"/><path d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/></g>';
   $('ov').innerHTML = h;

@@ -77,7 +77,7 @@ try:   # same speeds and pen settings as the plots
             setattr(ad.options, k, v)
 except Exception as e:  # noqa: BLE001
     print('settings not applied:', e)
-ad.options.units = 2          # millimetres
+ad.options.units = 2          # millimeters
 ad.options.model = 2          # A3
 if not ad.connect():
     raise SystemExit('Error: could not connect')

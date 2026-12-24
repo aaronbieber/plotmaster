@@ -6,6 +6,9 @@ cancel, layer registration across pen changes, time estimates and webhook notifi
 Stdlib HTTP server; geometry via lxml + svgelements. Settings come from PLOTMASTER_* environment variables
 (see the README). LAN only, no login: anyone who can reach the page can move the plotter.
 """
+import hashlib
+import shlex
+import shutil
 import copy
 import glob
 import json
@@ -14,6 +17,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -22,6 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from lxml import etree
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import layout  # noqa: E402
 
 try:
     from svgelements import Path as SEPath
@@ -77,6 +84,9 @@ CFG_FILE = os.path.join(WEB, 'settings.json')    # webhook URL (a credential: mo
 NOTIFY_LOG = os.path.join(WEB, 'notify.log')
 PAGE_URL = _env('PLOTMASTER_URL', '')    # link sent with notifications (the address you open the page at)
 MILESTONES = (0.25, 0.5, 0.75)
+LAYOUT_FILE = os.path.join(WEB, 'layouts.json')   # tiling and vpype choice, per drawing
+PREP = os.path.join(WEB, 'prepared')              # tiled and optimized copies (a cache)
+PIPELINE = 'linemerge linesimplify reloop linesort'
 
 lock = threading.RLock()
 state = {
@@ -264,6 +274,221 @@ def safe_file(name):
     return p
 
 
+# ---------------------------------------------------------------- preparation (tiling, vpype)
+LAYOUTS = {}
+prep_cv = threading.Condition(lock)
+prep_queue = []          # (output path, argv) waiting for vpype
+prep_running = [None]    # output path being made
+prep_errors = {}         # output path -> message
+_versions = {}
+
+
+class NotReady(Exception):
+    pass
+
+
+def prep_cfg():
+    d = {'vpype_path': '', 'optimize': False, 'pipeline': PIPELINE, 'margin': 5.0, 'gap': 3.0}
+    d.update(CFG.get('prep') or {})
+    return d
+
+
+def vpype_path():
+    p = os.path.expanduser(prep_cfg()['vpype_path'])
+    if p:
+        return p if os.path.isfile(p) and os.access(p, os.X_OK) else ''
+    for c in ('~/vpype/venv/bin/vpype', ENGINE + '/venv/bin/vpype'):
+        if os.access(os.path.expanduser(c), os.X_OK):
+            return os.path.expanduser(c)
+    return shutil.which('vpype') or ''
+
+
+def vpype_version(path):
+    if not path:
+        return ''
+    if path not in _versions:
+        try:
+            r = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+        if r.returncode or not r.stdout.strip():
+            return ''
+        _versions[path] = r.stdout.strip().splitlines()[-1]
+    return _versions[path]
+
+
+def vpype_argv(exe, pipeline, src, dst):
+    return [exe, 'read', '--no-crop', src] + shlex.split(pipeline) + ['write', '--format', 'svg', dst]
+
+
+def layout_of(name):
+    c = prep_cfg()
+    d = {'tiling': False, 'rows': 1, 'cols': 1, 'copies': 1, 'margin': c['margin'], 'gap': c['gap'], 'rotate': False, 'optimize': None}
+    d.update(LAYOUTS.get(name) or {})
+    return d
+
+
+def is_tiled(lay):
+    return bool(lay['tiling']) and (lay['rows'] * lay['cols'] > 1 or lay['rotate'])
+
+
+def reg_id(name):
+    """Registration belongs to the drawing and its layout: moving the copies must not reuse an old mark."""
+    lay = layout_of(name)
+    if not is_tiled(lay):
+        return name
+    return '%s#%dx%d n%d m%g g%g r%d' % (name, lay['rows'], lay['cols'], lay['copies'], lay['margin'], lay['gap'], lay['rotate'])
+
+
+def digest(*parts):
+    return hashlib.sha1(json.dumps(parts).encode()).hexdigest()[:16]
+
+
+def prep_trim():
+    files = sorted((os.path.join(PREP, f) for f in os.listdir(PREP)), key=os.path.getmtime, reverse=True)
+    for f in files[24:]:
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
+def effective(name):
+    """What gets plotted for a drawing: its path, a tag that changes with the content, and layout facts."""
+    src = safe_file(name)
+    mtime = os.path.getmtime(src)
+    lay = layout_of(name)
+    tiled = is_tiled(lay)
+    want = prep_cfg()['optimize'] if lay['optimize'] is None else lay['optimize']
+    exe = vpype_path() if want else ''
+    out = {'path': src, 'tag': str(int(mtime)), 'ready': True, 'error': '', 'warnings': [], 'tiles': [],
+           'tiled': tiled, 'optimized': bool(exe), 'layout': lay}
+    if want and not exe:
+        out['warnings'].append('vpype was not found, so paths are not reordered. See Settings.')
+    if not tiled and not exe:
+        return out
+    root = etree.parse(src).getroot()
+    page = page_info(root)
+    kind, layers = layer_groups(root)
+    if kind != 'none' and layout.loose_art(root, [g for gs in layers.values() for g in gs]):
+        out['warnings'].append('Some art is outside every layer: it is plotted with each pen.')
+    if tiled:
+        out['tiles'] = [list(r) for r in layout.tile_rects(page[0], page[1], lay)]
+    geo = [name, mtime, os.path.getsize(src), tiled] + ([lay[k] for k in ('rows', 'cols', 'copies', 'margin', 'gap', 'rotate')] if tiled else [])
+    tag = digest('t1', geo)
+    tiledfile = os.path.join(PREP, tag + '.svg')
+    with lock:
+        if not os.path.isfile(tiledfile):
+            os.makedirs(PREP, exist_ok=True)
+            doc = layout.build(root, layer_groups, page, lay, tiled)
+            etree.ElementTree(doc).write(tiledfile + '.tmp')
+            os.replace(tiledfile + '.tmp', tiledfile)
+            prep_trim()
+    out.update(path=tiledfile, tag=tag)
+    if exe:
+        pipeline = prep_cfg()['pipeline']
+        tag = digest('o1', geo, pipeline, exe, vpype_version(exe))
+        done = os.path.join(PREP, tag + '.svg')
+        out.update(path=done, tag=tag)
+        if not os.path.isfile(done):
+            out['ready'] = False
+            with prep_cv:
+                if done in prep_errors:
+                    out['error'] = prep_errors[done]
+                elif prep_running[0] != done and not any(q[0] == done for q in prep_queue):
+                    prep_queue.append((done, vpype_argv(exe, pipeline, tiledfile, done + '.tmp')))
+                    prep_cv.notify()
+    return out
+
+
+def prep_worker():
+    while True:
+        with prep_cv:
+            while not prep_queue:
+                prep_cv.wait()
+            item = None if state['busy'] or state['paused'] else prep_queue.pop(0)   # never next to a plot
+            if item:
+                prep_running[0] = item[0]
+        if item is None:
+            time.sleep(1)
+            continue
+        done, argv = item
+        err = ''
+        try:
+            r = subprocess.run(['nice', '-n', '10'] + argv, capture_output=True, text=True, timeout=900)
+            if r.returncode or not os.path.isfile(done + '.tmp'):
+                err = ((r.stderr or r.stdout).strip().splitlines() or ['vpype failed'])[-1][:300]
+            else:
+                os.replace(done + '.tmp', done)
+                prep_trim()
+        except Exception as e:  # noqa: BLE001
+            err = str(e)[:300]
+        with prep_cv:
+            if err:
+                prep_errors[done] = err
+            prep_running[0] = None
+
+
+def source_path(name):
+    e = effective(name)
+    if not e['ready']:
+        raise NotReady(e['error'] or 'The drawing is still being prepared: try again in a moment.')
+    return e['path']
+
+
+def layouts_load():
+    d = read_json(LAYOUT_FILE)
+    if isinstance(d, dict):
+        LAYOUTS.update(d)
+
+
+def layout_post(data):
+    name = os.path.basename(data.get('file') or '')
+    safe_file(name)
+    with lock:
+        if state['busy'] or state['paused']:
+            return False, 'The layout can only change while the plotter is idle.'
+        if data.get('reset'):
+            LAYOUTS.pop(name, None)
+        else:
+            try:
+                rows = int(num(data.get('rows'), 1, 20, 'rows'))
+                cols = int(num(data.get('cols'), 1, 20, 'columns'))
+                LAYOUTS[name] = {'tiling': bool(data.get('tiling')), 'rows': rows, 'cols': cols,
+                                 'copies': int(num(data.get('copies') or rows * cols, 1, rows * cols, 'copies')),
+                                 'margin': num(data.get('margin'), 0, 200, 'margin'),
+                                 'gap': num(data.get('gap'), 0, 100, 'gap'),
+                                 'rotate': bool(data.get('rotate')), 'optimize': bool(data.get('optimize'))}
+            except ValueError as e:
+                return False, str(e)
+        prep_errors.clear()
+        tmp = LAYOUT_FILE + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(LAYOUTS, f)
+        os.replace(tmp, LAYOUT_FILE)
+    return True, 'saved'
+
+
+def vpype_test(data):
+    if state['busy'] or state['paused']:
+        return False, 'Test vpype while the plotter is idle.'
+    c = prep_cfg()
+    exe = os.path.expanduser((data.get('vpype_path') or '').strip()) or vpype_path()
+    if not exe or not vpype_version(exe):
+        return False, 'vpype did not run from %s' % (exe or 'any known place')
+    src, dst = os.path.join(JOBS, 'vpype_test.svg'), os.path.join(JOBS, 'vpype_test_out.svg')
+    with open(src, 'w') as f:
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">'
+                '<path d="M1 1L10 10" stroke="#000" fill="none"/></svg>')
+    try:
+        r = subprocess.run(vpype_argv(exe, data.get('pipeline') or c['pipeline'], src, dst), capture_output=True, text=True, timeout=120)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    if r.returncode:
+        return False, ((r.stderr or r.stdout).strip().splitlines() or ['vpype failed'])[-1][:300]
+    return True, 'Works: %s with this pipeline.' % vpype_version(exe)
+
+
 _layer_cache = {}
 
 
@@ -278,15 +503,27 @@ def layer_count(path, mtime):
     return _layer_cache[k]
 
 
+_bounds_cache = {}
+
+
 def info_for(name):
-    p = safe_file(name)
-    root = etree.parse(p).getroot()
+    eff = effective(name)
+    base = {'file': name, 'limits': {'x': MAX_X, 'y': MAX_Y}, 'mark': reg_mark(name), 'layout': eff['layout'],
+            'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
+            'tag': eff['tag']}
+    if not eff['ready']:
+        return dict(base, preparing=not eff['error'], error=eff['error'], layers=[], kind='label', page_w=420, page_h=297)
+    root = etree.parse(eff['path']).getroot()
     w, h, _ = page_info(root)
     kind, layers = layer_groups(root)
     out = []
     for key, gs in layers.items():
-        r2 = job_root(name, key)
-        b = bounds(r2)
+        ck = (eff['tag'], key, tuple(reg_offset(name, key)), json.dumps(reg_mark(name), sort_keys=True))
+        if ck not in _bounds_cache:
+            if len(_bounds_cache) > 500:
+                _bounds_cache.clear()
+            _bounds_cache[ck] = bounds(job_root(name, key))
+        b = _bounds_cache[ck]
         ok = True
         why = []
         if b is None:
@@ -304,8 +541,12 @@ def info_for(name):
                 why.append('goes above or left of the page origin')
         out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
                     'bounds': b, 'ok': ok, 'why': why, 'offset': list(reg_offset(name, key))})
-    return {'file': name, 'page_w': w, 'page_h': h, 'kind': kind, 'layers': out,
-            'limits': {'x': MAX_X, 'y': MAX_Y}, 'mark': reg_mark(name)}
+    return dict(base, page_w=w, page_h=h, kind=kind, layers=out)
+
+
+def all_layers_root(name):
+    """The whole prepared sheet, for the preview."""
+    return etree.parse(source_path(name)).getroot()
 
 
 # ---------------------------------------------------------------- notifications
@@ -357,6 +598,7 @@ def cfg_load():
     if isinstance(d, dict):
         CFG['url'] = d.get('url') or ''
         CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
+        CFG['prep'] = d.get('prep') or {}
         for k, v in (d.get('machine') or {}).items():
             if k in MACHINE and isinstance(v, (int, float)) and not isinstance(v, bool) and MACHINE[k][0] <= v <= MACHINE[k][1]:
                 CFG['machine'][k] = v
@@ -475,6 +717,7 @@ def settings_view():
     with lock:
         return {'url_set': bool(CFG['url']), 'url_masked': mask_url(CFG['url']) if CFG['url'] else '',
                 'events': dict(CFG['events']), 'last': dict(NOTE_LAST) or None,
+                'prep': dict(prep_cfg(), found=vpype_path(), version=vpype_version(vpype_path())),
                 'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
                             for k in MACHINE}}
 
@@ -492,6 +735,25 @@ def settings_post(data):
         for k, v in (data.get('events') or {}).items():
             if k in CFG['events']:
                 CFG['events'][k] = bool(v)
+        prep = data.get('prep')
+        if prep:
+            new = prep_cfg()
+            try:
+                for k in ('vpype_path', 'pipeline'):
+                    if k in prep:
+                        new[k] = str(prep[k]).strip()
+                shlex.split(new['pipeline'])
+                if 'optimize' in prep:
+                    new['optimize'] = bool(prep['optimize'])
+                if 'margin' in prep:
+                    new['margin'] = num(prep['margin'], 0, 200, 'margin')
+                if 'gap' in prep:
+                    new['gap'] = num(prep['gap'], 0, 100, 'gap')
+            except ValueError as e:
+                return False, str(e)
+            CFG['prep'] = new
+            _versions.clear()
+            prep_errors.clear()
         mach, reset = data.get('machine'), data.get('machine_reset')
         if mach or reset:
             if state['busy'] or state['paused']:
@@ -548,12 +810,12 @@ def reg_save():
 
 
 def reg_offset(name, key):
-    o = REG.get(name, {}).get('offsets', {}).get(str(key))
+    o = REG.get(reg_id(name), {}).get('offsets', {}).get(str(key))
     return (float(o[0]), float(o[1])) if o else (0.0, 0.0)
 
 
 def reg_mark(name):
-    return REG.get(name, {}).get('mark')
+    return REG.get(reg_id(name), {}).get('mark')
 
 
 def num(v, lo, hi, what):
@@ -585,7 +847,7 @@ def shift_layer(root, kind, layers, key, dx, dy):
 
 
 def add_cross(root, x, y, arm, off=(0.0, 0.0)):
-    """Append a plus-shaped mark centred at page (x, y) mm, shifted by off."""
+    """Append a plus-shaped mark centered at page (x, y) mm, shifted by off."""
     s = page_info(root)[2]
     g = etree.SubElement(root, SVGNS + 'g')
     g.set('transform', 'translate(%.5f,%.5f)' % (off[0] / s, off[1] / s))
@@ -597,7 +859,7 @@ def add_cross(root, x, y, arm, off=(0.0, 0.0)):
 
 def job_root(name, key):
     """The layer as it will be plotted: shifted by its offset, plus the origin mark if this layer carries it."""
-    root = layer_svg(safe_file(name), key)
+    root = layer_svg(source_path(name), key)
     kind, layers = layer_groups(root)
     off = reg_offset(name, key)
     shift_layer(root, kind, layers, key, off[0], off[1])
@@ -610,7 +872,7 @@ def job_root(name, key):
 
 def test_svg(name, x, y):
     """A page-sized SVG holding only the small test cross at page (x, y) mm."""
-    src = etree.parse(safe_file(name)).getroot()
+    src = etree.parse(source_path(name)).getroot()
     root = etree.Element(src.tag, nsmap=src.nsmap)
     for a in ('width', 'height', 'viewBox'):
         if src.get(a):
@@ -631,7 +893,7 @@ EST = {}
 
 
 def est_key(name, mtime, layer):
-    return '%s|%d|%s' % (name, mtime, layer)
+    return '%s|%s|%s' % (name, mtime, layer)
 
 
 def est_seconds(e):
@@ -669,10 +931,13 @@ def est_worker():
         if item is None:
             time.sleep(2)
             continue
-        name, mtime, layer = item
+        name, tag, layer = item
         k = est_key(*item)
         try:
-            root = layer_svg(safe_file(name), layer)
+            eff = effective(name)
+            if eff['tag'] != tag:
+                raise ValueError('the drawing or its layout changed')
+            root = layer_svg(source_path(name), layer)
             tmp = os.path.join(JOBS, 'estimate_tmp.svg')
             etree.ElementTree(root).write(tmp)
             out = subprocess.run(['nice', '-n', '19', PY, ESTIMATE, tmp, SETTINGS], cwd=BASE, capture_output=True,
@@ -694,9 +959,11 @@ def est_worker():
 
 def est_request(name):
     """Queue every layer of a file that has no cached figure; return the status of each layer."""
-    p = safe_file(name)
-    mtime = int(os.path.getmtime(p))
-    kind, layers = layer_groups(etree.parse(p).getroot())
+    eff = effective(name)
+    if not eff['ready']:
+        return {}
+    mtime = eff['tag']
+    kind, layers = layer_groups(etree.parse(eff['path']).getroot())
     out = {}
     with est_cv:
         for key in layers:
@@ -859,9 +1126,11 @@ def do_plot(name, key, override=False):
     with lock:
         if state['busy']:
             return False, 'busy: %s' % state['busy']
+        if prep_running[0]:
+            return False, 'Still preparing a drawing with vpype: try again in a moment.'
         if est_running[0]:
             return False, 'Still calculating a time estimate (a few seconds): try again in a moment.'
-        e = EST.get(est_key(name, int(os.path.getmtime(safe_file(name))), key))
+        e = EST.get(est_key(name, effective(name)['tag'], key))
         state['est'] = int(est_seconds(e)) if e and 'error' not in e else None
         state.update(busy='plot', started=time.time(), ran=0, homed=False, tail='', ptotal=0.0, pbase=0.0,
                      baseline=None, last=None, pause_t=None, fail_sent=False, ms=set(), job={'file': name, 'layer': key},
@@ -910,6 +1179,8 @@ def do_reg_move(name, key, ox, oy):
     err = reg_check()
     if err:
         return False, err
+    if prep_running[0]:
+        return False, 'Still preparing a drawing with vpype: try again in a moment.'
     with lock:
         if state['busy']:
             return False, 'busy: %s' % state['busy']
@@ -933,6 +1204,8 @@ def do_reg_test(name, key, ox, oy):
     err = reg_check()
     if err:
         return False, err
+    if prep_running[0]:
+        return False, 'Still preparing a drawing with vpype: try again in a moment.'
     job = test_svg(name, tx, ty)
     with lock:
         if state['busy']:
@@ -1017,8 +1290,7 @@ def do_penup():
 
 def reg_post(action, data):
     name, key = data.get('file'), str(data.get('layer'))
-    safe_file(name)
-    kind, layers = layer_groups(etree.parse(safe_file(name)).getroot())
+    kind, layers = layer_groups(etree.parse(source_path(name)).getroot())
     if key not in layers:
         return False, 'unknown layer'
     try:
@@ -1027,11 +1299,11 @@ def reg_post(action, data):
                 if state['busy'] or state['paused']:
                     return False, 'busy: the mark can only be changed while the plotter is idle.'
                 if data.get('remove'):
-                    REG.get(name, {}).pop('mark', None)
+                    REG.get(reg_id(name), {}).pop('mark', None)
                 else:
                     x = num(data.get('x'), 8, MAX_X - 8, 'x')
                     y = num(data.get('y'), 8, MAX_Y - 8, 'y')
-                    REG.setdefault(name, {})['mark'] = {'layer': key, 'x': x, 'y': y}
+                    REG.setdefault(reg_id(name), {})['mark'] = {'layer': key, 'x': x, 'y': y}
                 reg_save()
             return True, 'ok'
         ox = num(data.get('x'), -MAX_SHIFT, MAX_SHIFT, 'x offset')
@@ -1040,7 +1312,7 @@ def reg_post(action, data):
             with lock:
                 if state['busy'] or state['paused']:
                     return False, 'busy: offsets can only be changed while the plotter is idle.'
-                REG.setdefault(name, {}).setdefault('offsets', {})[key] = [ox, oy]
+                REG.setdefault(reg_id(name), {}).setdefault('offsets', {})[key] = [ox, oy]
                 reg_save()
         if action == 'offset':
             return True, 'ok'
@@ -1145,10 +1417,12 @@ class H(BaseHTTPRequestHandler):
             elif u.path == '/api/estimate':
                 self.send(200, est_request(q.get('file')))
             elif u.path == '/api/preview':
-                root = job_root(q.get('file'), q.get('layer'))
+                root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
                 self.send(200, etree.tostring(root), 'image/svg+xml')
             else:
                 self.send(404, {'error': 'not found'})
+        except NotReady as e:
+            self.send(409, {'error': str(e)})
         except (FileNotFoundError, KeyError) as e:
             self.send(404, {'error': 'not found: %s' % e})
         except Exception as e:  # noqa: BLE001
@@ -1181,11 +1455,18 @@ class H(BaseHTTPRequestHandler):
             elif u.path == '/api/settings/test':
                 ok, m = settings_test()
                 return self.send(200, {'ok': ok, 'message': m, 'last': settings_view()['last']})
+            elif u.path == '/api/layout':
+                ok, m = layout_post(data)
+            elif u.path == '/api/settings/vpype':
+                ok, m = vpype_test(data)
+                return self.send(200, {'ok': ok, 'message': m})
             elif u.path.startswith('/api/reg/'):
                 ok, m = reg_post(u.path[len('/api/reg/'):], data)
             else:
                 return self.send(404, {'error': 'not found'})
             self.send(200 if ok else 409, {'ok': ok, 'message': m})
+        except NotReady as e:
+            self.send(409, {'ok': False, 'message': str(e)})
         except Exception as e:  # noqa: BLE001
             self.send(500, {'error': str(e)})
 
@@ -1200,6 +1481,8 @@ if __name__ == '__main__':
     reg_load()
     cfg_load()
     machine_apply()
+    layouts_load()
+    threading.Thread(target=prep_worker, daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=est_worker, daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0', PORT), H).serve_forever()

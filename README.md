@@ -14,6 +14,9 @@ maker's, not reimplemented. Plotmaster adds the workflow around it:
   leave the reachable area.
 - **Progress:** a bar by path length (real, counted from what is sent to the board), plot time, time left and a
   "done at" clock, from a cached time estimate fitted to real plots.
+- **Tiling:** several copies of one drawing on a sheet, each layer gathered across all copies, so each pen is fitted once and
+  the paper stays put.
+- **vpype** (optional): paths merged, simplified and reordered before plotting.
 - **Layer registration** for multi-pen pieces: an origin mark you drag into place, a per-layer x/y offset, *Move to mark*
   (pen-up, no homing) and *Draw test mark* to line the next pen up with the first.
 - **Notifications** by webhook (Home Assistant, ntfy, anything that takes JSON): layer or plot complete, plot failed or
@@ -27,7 +30,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
 [Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) · [Using it](#using-it) ·
-[Registration](#layer-registration) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Tiling and vpype](#tiling-and-vpype) · [Registration](#layer-registration) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
 [Moving an existing install](#moving-an-existing-install-to-this-package)
 
@@ -36,7 +39,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 - Linux with **Python 3.9 or newer** (3.13 tested) and `python3-venv`. A Raspberry Pi 3 B is enough.
 - The maker's engine, **not included**: the `idraw_api-0.1.0.dev0-py3-none-any.whl` package ("iDraw API / command-line
   tool", engine 2.2.11) from the iDraw downloads (linked from <https://idrawhome.com/pages/download>). It has its own
-  licence; get it from the maker. Plotmaster needs two small fixes to it, applied automatically by `install.sh`
+  license; get it from the maker. Plotmaster needs two small fixes to it, applied automatically by `install.sh`
   ([below](#what-the-engine-fixes-do)).
 - Python packages, installed by `install.sh`: `lxml`, `svgelements` (and the engine's own: `pyserial` and others).
 - A user in the `dialout` group (serial access). Optional: Samba, to drop files from Windows.
@@ -150,12 +153,25 @@ others are hidden in a copy.
 
 **Pen up**, in the Connection panel, raises the pen.
 
+## Tiling and vpype
+Tick **Enable tiling** (off by default) in the **Layout** panel to set columns, rows, number of copies, page margin, gap between copies and a 90° turn, per drawing.
+With more than one place (or a turn) the copies are laid out on an A3 landscape sheet (420 x 297 mm), and layer 1 of
+every copy becomes one layer, and so on. Copies past the pen's reach are outlined in red and block the layer. The source
+SVG is never changed. Art outside every layer of a layered drawing would be plotted with every pen; the panel warns.
+With no gap, neighboring borders are drawn twice. Registration marks and offsets belong to the drawing **and** its
+layout, so changing the layout starts clean.
+
+**vpype** is found at `~/vpype/venv/bin/vpype`, in the engine environment or on `PATH` (`install.sh --vpype` installs
+it). **Settings, Drawing preparation** holds the path override, the commands (default
+`linemerge linesimplify reloop linesort`), the on/off default, the tiling defaults and a test button. It runs only while
+the plotter is idle, and Plot, Move and Test wait for it. Prepared sheets are cached in `prepared/` in the data folder.
+
 ## Layer registration
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
 land a little apart. Registration measures that and shifts a layer's coordinates to cancel it. Tolerance is about 1 mm;
 the method is by eye, so expect nothing finer.
 
-In the State panel, below the layer list:
+In the **Registration** panel, under the preview beside Layout:
 - **Place mark** drops a cross on the preview. Drag it to a clear spot inside the dashed reach line; it saves each time
   you let go, and sticks to the layer you had selected (a ✛ shows on that row). That layer **plots the mark first**,
   as a 10 mm cross, so it is on the paper with the first pen. Click again to finish placing. One mark per file.
@@ -232,7 +248,7 @@ own death or a power loss; poll `/api/status` from Home Assistant for that if it
 - **Time estimates:** when a file is selected a background thread asks the engine for a preview of each layer
   (`tools/estimate.py`: pen-down length, pen-up length, pen lifts; the port is never opened and it runs only while the
   plotter is idle) and caches the result in `estimates.json`, keyed by file name, modified time and layer. The model,
-  fitted to real plots on one machine at pen-down 2000 and pen-up 8000 mm/min, is `seconds = pen-down metres x 31.0 + lifts x 0.58 + pen-up metres / (8000/60)`. When you change the speeds in Settings the estimate rescales the first and last terms by the speed ratio (an inference, not measured; the lift term is not rescaled when pen rates or delays change), so re-check it against `plots.log` after a change.
+  fitted to real plots on one machine at pen-down 2000 and pen-up 8000 mm/min, is `seconds = pen-down meters x 31.0 + lifts x 0.58 + pen-up meters / (8000/60)`. When you change the speeds in Settings the estimate rescales the first and last terms by the speed ratio (an inference, not measured; the lift term is not rescaled when pen rates or delays change), so re-check it against `plots.log` after a change.
   Over three real plots it was within 1 % on the two it was fitted to and 3 % on a third. The engine's own estimate was
   37 to 44 % low, because pen-down moves slow down with acceleration at every corner. **Time left** is the estimate times
   the share of path length not yet plotted; without an estimate it extrapolates from the pace so far. Retune the three
@@ -256,6 +272,8 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `GET /api/files` | Drawings, newest first: `name`, `mtime`, `size`, `layers` |
 | `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the registration `mark`; the reach limits |
 | `GET /api/estimate?file=` | Per layer: `status` (`queued`, `calculating`, `done`, `error`), `seconds`, lengths, lifts |
+| `POST /api/layout` `{file, rows, cols, copies, margin, gap, rotate, optimize}` or `{file, reset: true}` | Save a drawing's layout |
+| `POST /api/settings/vpype` `{vpype_path?, pipeline?}` | Try vpype |
 | `GET /api/preview?file=&layer=` | The layer as it will plot (shifted, with the mark) as SVG |
 | `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
@@ -269,7 +287,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 Source (this folder): `server/server.py`, `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
 `regmove.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
 
-Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files, test mark), `estimates.json` (cached
+Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files, test mark), `layouts.json` (tiling per drawing), `prepared/` (tiled and optimized copies), `estimates.json` (cached
 estimates), `registration.json` (marks and offsets, per drawing file name), `settings.json` (webhook and saved machine values, mode 600), `engine-settings.py` and `engine-origin-settings.py` (generated for the engine; do not edit),
 `plots.log` (one line per finished plot: time, file, layer, seconds, estimate), `notify.log`.
 
@@ -277,7 +295,7 @@ Drawings stay where they are; Plotmaster never writes to the drawings folder.
 
 ## Tests
 `python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). It starts the
-real server against stand-in engine scripts and a fake webhook receiver and checks 27 behaviours: limits and shifted
+real server against stand-in engine and vpype scripts and a fake webhook receiver and checks: limits and shifted
 bounds, marks and offsets, moves from the tracked position, the test mark, plotting with a shifted layer and the mark
 first, estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
 motion, the engine, or the page in a browser.
@@ -298,6 +316,7 @@ device before the simulation takes over, so `--fake` fails on a machine with non
 - Logs: `journalctl -u plotmaster`.
 
 ## Security
+(The vpype commands can be edited on the page and can read and write files as the service user.)
 There is **no authentication and no TLS**. Anyone who can open the page can home and move the plotter, change the
 webhook address and see your file names. Keep it on a LAN you trust; do not expose it to the internet; put a
 reverse proxy with authentication in front of it if you must. The webhook address is never sent back to the browser in
