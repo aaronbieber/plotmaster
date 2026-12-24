@@ -124,7 +124,7 @@ def calls():
 
 try:
     page = call('/')[1].decode()
-    check('page is Plotmaster and has the limits filled in', 'Plotmaster' in page and '%%' not in page and 'x 408 mm' in page)
+    check('page is Plotmaster and has the limits filled in', 'Plotmaster' in page and '%%' not in page and '408 × 295 mm' in page)
     check('logo served', b'<svg' in call('/logo.svg')[1])
     i = J('/api/layers?file=t.svg')[1]
     check('two layers, layer 2 within limits', len(i['layers']) == 2 and i['layers'][1]['ok'], i)
@@ -236,6 +236,29 @@ try:
     J('/api/home', {}); idle(); got.clear()
     J('/api/plot', {'file': 'c.svg', 'layer': '2'}); s = idle()
     check('tiled layer plots', s['msg'].startswith('Done') and open(DATA + '/jobs/job.svg').read().count('scale(0.5') == 10, s['msg'])
+
+    # paper: the smaller of the sheet and the reach is what counts
+    i = J('/api/layers?file=c.svg')[1]
+    check('default paper is A3 landscape, reach is the limit', i['limits'] == {'x': 408, 'y': 295}, i['limits'])
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
+    i = J('/api/layers?file=c.svg')[1]
+    check('art past the paper is blocked and said so', i['limits'] == {'x': 90, 'y': 200} and not i['layers'][0]['ok'] and 'the paper ends at 90' in i['layers'][0]['why'][0], i['layers'][0])
+    check('mark must sit on the paper', J('/api/reg/mark', {'file': 'c.svg', 'layer': '1', 'x': 100, 'y': 50})[0] == 409)
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
+    i = J('/api/layers?file=c.svg')[1]
+    check('portrait paper', i['limits'] == {'x': 105, 'y': 148} and i['layers'][0]['ok'], i['limits'])
+    pv = call('/api/preview?file=c.svg&layer=1')[1].decode()
+    check('preview frames the whole reach', 'width="408mm"' in pv and 'height="295mm"' in pv and 'viewBox="0 0 816 590"' in pv, pv[:300])
+    write(DRAW + '/p.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="280mm" viewBox="10 10 200 280"><path d="M 20 20 L 50 60" style="stroke:#000"/></svg>')
+    i = J('/api/layers?file=p.svg')[1]
+    check('bounds are from the page corner', [round(v) for v in i['layers'][0]['bounds']] == [10, 10, 40, 50], i['layers'][0])
+    J('/api/home', {}); idle(); J('/api/plot', {'file': 'p.svg', 'layer': 'all'}); idle()
+    check('portrait drawing is plotted on the landscape bed', 'width="420mm" height="297mm" viewBox="10 10 420 297"' in open(DATA + '/jobs/job.svg').read())
+    check('the loaded paper applies to every drawing', J('/api/layers?file=t.svg')[1]['limits'] == {'x': 105, 'y': 148})
+    J('/api/layout', {'file': 'c.svg', 'reset': True})
+    check('resetting a layout leaves the paper', J('/api/layers?file=c.svg')[1]['limits'] == {'x': 105, 'y': 148})
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'a3', 'orient': 'landscape'})
+    J('/api/layout', {'file': 'c.svg', 'reset': True})
 
     # vpype, with a stand-in that copies its input
     stub = os.path.join(T, 'vpype')

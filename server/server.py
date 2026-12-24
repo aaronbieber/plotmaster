@@ -87,6 +87,16 @@ MILESTONES = (0.25, 0.5, 0.75)
 LAYOUT_FILE = os.path.join(WEB, 'layouts.json')   # tiling and vpype choice, per drawing
 PREP = os.path.join(WEB, 'prepared')              # tiled and optimized copies (a cache)
 PIPELINE = 'linemerge linesimplify reloop linesort'
+_IN = 25.4
+PAPERS = [  # id, name, short side mm, long side mm
+    ('letter', 'US Letter (8.5 x 11 in)', 8.5 * _IN, 11 * _IN), ('legal', 'US Legal (8.5 x 14 in)', 8.5 * _IN, 14 * _IN),
+    ('tabloid', 'US Tabloid (11 x 17 in)', 11 * _IN, 17 * _IN), ('halfletter', 'US Half Letter (5.5 x 8.5 in)', 5.5 * _IN, 8.5 * _IN),
+    ('archa', 'US Arch A (9 x 12 in)', 9 * _IN, 12 * _IN), ('archb', 'US Arch B (12 x 18 in)', 12 * _IN, 18 * _IN),
+    ('a2', 'A2 (420 x 594 mm)', 420, 594), ('a3', 'A3 (297 x 420 mm)', 297, 420), ('a4', 'A4 (210 x 297 mm)', 210, 297),
+    ('a5', 'A5 (148 x 210 mm)', 148, 210), ('a6', 'A6 (105 x 148 mm)', 105, 148), ('b4', 'B4 (250 x 353 mm)', 250, 353),
+    ('b5', 'B5 (176 x 250 mm)', 176, 250), ('12x12', '12 x 12 in', 12 * _IN, 12 * _IN),
+]
+EDGE = 0.05      # mm: art drawn exactly on the edge is not over it
 
 lock = threading.RLock()
 state = {
@@ -205,6 +215,8 @@ def hidden(e):
 def bounds(root):
     """Bounding box (mm) of the visible drawing geometry, or None."""
     _, _, s = page_info(root)
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
     pts = []
 
     def walk(e, M):
@@ -215,7 +227,7 @@ def bounds(root):
             return
         M2 = mat_mul(M, parse_tf(e.get('transform')))
         for x, y in local_pts(e):
-            pts.append(((M2[0] * x + M2[2] * y + M2[4]) * s, (M2[1] * x + M2[3] * y + M2[5]) * s))
+            pts.append(((M2[0] * x + M2[2] * y + M2[4] - minx) * s, (M2[1] * x + M2[3] * y + M2[5] - miny) * s))
         for c in e:
             walk(c, M2)
 
@@ -321,11 +333,61 @@ def vpype_argv(exe, pipeline, src, dst):
     return [exe, 'read', '--no-crop', src] + shlex.split(pipeline) + ['write', '--format', 'svg', dst]
 
 
+PAPER_KEYS = ('paper', 'orient', 'paper_w', 'paper_h')
+
+
+def loaded_paper():
+    """What the operator has taped down: one setting for the machine, whichever drawing is selected."""
+    d = {'paper': 'a3', 'orient': 'landscape', 'paper_w': 297.0, 'paper_h': 210.0}
+    d.update(CFG.get('paper') or {})
+    return d
+
+
 def layout_of(name):
     c = prep_cfg()
     d = {'tiling': False, 'rows': 1, 'cols': 1, 'copies': 1, 'margin': c['margin'], 'gap': c['gap'], 'rotate': False, 'optimize': None}
     d.update(LAYOUTS.get(name) or {})
+    d.update(loaded_paper())
     return d
+
+
+def paper_size(lay):
+    if lay['paper'] == 'custom':
+        return lay['paper_w'], lay['paper_h']
+    short, long_ = next(((p[2], p[3]) for p in PAPERS if p[0] == lay['paper']), (297, 420))
+    return (long_, short) if lay['orient'] == 'landscape' else (short, long_)
+
+
+def limits_of(name):
+    """(x, y) mm the art of this drawing may reach: the paper or the pen, whichever ends first."""
+    w, h = paper_size(layout_of(name))
+    return min(MAX_X, w), min(MAX_Y, h)
+
+
+def on_bed(root):
+    """Put the drawing on the machine's A3 landscape bed, top-left corners together.
+
+    The engine places art by the page: it turns portrait pages and clips to small ones. With one fixed page,
+    what the preview shows is where the pen goes.
+    """
+    w, h, s = page_info(root)
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
+    root.set('width', '%gmm' % layout.SHEET_W)
+    root.set('height', '%gmm' % layout.SHEET_H)
+    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, layout.SHEET_W / s, layout.SHEET_H / s))
+    root.attrib.pop('preserveAspectRatio', None)
+    return root
+
+
+def preview_frame(root):
+    """Show exactly the plottable area, whatever the size of the art or the paper."""
+    _, _, s = page_info(root)
+    minx, miny = [float(v) for v in root.get('viewBox').split()][:2]
+    root.set('width', '%gmm' % MAX_X)
+    root.set('height', '%gmm' % MAX_Y)
+    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, MAX_X / s, MAX_Y / s))
+    return root
 
 
 def is_tiled(lay):
@@ -454,6 +516,16 @@ def layout_post(data):
             try:
                 rows = int(num(data.get('rows'), 1, 20, 'rows'))
                 cols = int(num(data.get('cols'), 1, 20, 'columns'))
+                old = loaded_paper()
+                paper = data.get('paper') or old['paper']
+                if paper != 'custom' and paper not in [p[0] for p in PAPERS]:
+                    raise ValueError('unknown paper size')
+                orient = data.get('orient') or old['orient']
+                if orient not in ('landscape', 'portrait'):
+                    raise ValueError('unknown orientation')
+                new_paper = {'paper': paper, 'orient': orient,
+                             'paper_w': num(data.get('paper_w') or old['paper_w'], 20, 2000, 'paper width'),
+                             'paper_h': num(data.get('paper_h') or old['paper_h'], 20, 2000, 'paper height')}
                 LAYOUTS[name] = {'tiling': bool(data.get('tiling')), 'rows': rows, 'cols': cols,
                                  'copies': int(num(data.get('copies') or rows * cols, 1, rows * cols, 'copies')),
                                  'margin': num(data.get('margin'), 0, 200, 'margin'),
@@ -461,6 +533,8 @@ def layout_post(data):
                                  'rotate': bool(data.get('rotate')), 'optimize': bool(data.get('optimize'))}
             except ValueError as e:
                 return False, str(e)
+            CFG['paper'] = new_paper
+            cfg_save()
         prep_errors.clear()
         tmp = LAYOUT_FILE + '.tmp'
         with open(tmp, 'w') as f:
@@ -508,7 +582,10 @@ _bounds_cache = {}
 
 def info_for(name):
     eff = effective(name)
-    base = {'file': name, 'limits': {'x': MAX_X, 'y': MAX_Y}, 'mark': reg_mark(name), 'layout': eff['layout'],
+    lx, ly = limits_of(name)
+    pw, ph = paper_size(eff['layout'])
+    base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': MAX_X, 'y': MAX_Y}, 'paper': {'w': pw, 'h': ph},
+            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(name), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
     if not eff['ready']:
@@ -530,13 +607,13 @@ def info_for(name):
             ok = False
             why.append('no visible geometry')
         else:
-            if b[2] > MAX_X:
+            if b[2] > lx + EDGE:
                 ok = False
-                why.append('reaches x=%.0f mm (limit %.0f)' % (b[2], MAX_X))
-            if b[3] > MAX_Y:
+                why.append('reaches x=%.0f mm (%s ends at %.0f)' % (b[2], 'the paper' if pw < MAX_X else "the pen's reach", lx))
+            if b[3] > ly + EDGE:
                 ok = False
-                why.append('reaches y=%.0f mm (limit %.0f)' % (b[3], MAX_Y))
-            if b[0] < 0 or b[1] < 0:
+                why.append('reaches y=%.0f mm (%s ends at %.0f)' % (b[3], 'the paper' if ph < MAX_Y else "the pen's reach", ly))
+            if b[0] < -EDGE or b[1] < -EDGE:
                 ok = False
                 why.append('goes above or left of the page origin')
         out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
@@ -599,6 +676,7 @@ def cfg_load():
         CFG['url'] = d.get('url') or ''
         CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
         CFG['prep'] = d.get('prep') or {}
+        CFG['paper'] = d.get('paper') or {}
         for k, v in (d.get('machine') or {}).items():
             if k in MACHINE and isinstance(v, (int, float)) and not isinstance(v, bool) and MACHINE[k][0] <= v <= MACHINE[k][1]:
                 CFG['machine'][k] = v
@@ -859,7 +937,7 @@ def add_cross(root, x, y, arm, off=(0.0, 0.0)):
 
 def job_root(name, key):
     """The layer as it will be plotted: shifted by its offset, plus the origin mark if this layer carries it."""
-    root = layer_svg(source_path(name), key)
+    root = on_bed(layer_svg(source_path(name), key))
     kind, layers = layer_groups(root)
     off = reg_offset(name, key)
     shift_layer(root, kind, layers, key, off[0], off[1])
@@ -872,7 +950,7 @@ def job_root(name, key):
 
 def test_svg(name, x, y):
     """A page-sized SVG holding only the small test cross at page (x, y) mm."""
-    src = etree.parse(source_path(name)).getroot()
+    src = on_bed(etree.parse(source_path(name)).getroot())
     root = etree.Element(src.tag, nsmap=src.nsmap)
     for a in ('width', 'height', 'viewBox'):
         if src.get(a):
@@ -937,7 +1015,7 @@ def est_worker():
             eff = effective(name)
             if eff['tag'] != tag:
                 raise ValueError('the drawing or its layout changed')
-            root = layer_svg(source_path(name), layer)
+            root = on_bed(layer_svg(source_path(name), layer))
             tmp = os.path.join(JOBS, 'estimate_tmp.svg')
             etree.ElementTree(root).write(tmp)
             out = subprocess.run(['nice', '-n', '19', PY, ESTIMATE, tmp, SETTINGS], cwd=BASE, capture_output=True,
@@ -1174,7 +1252,8 @@ def do_reg_move(name, key, ox, oy):
     if not m:
         return False, 'Place the mark first.'
     tx, ty = m['x'] + ox, m['y'] + oy
-    if not (0 <= tx <= MAX_X and 0 <= ty <= MAX_Y):
+    lx, ly = limits_of(name)
+    if not (0 <= tx <= lx and 0 <= ty <= ly):
         return False, 'That position (x %.1f, y %.1f) is outside the reach of the pen.' % (tx, ty)
     err = reg_check()
     if err:
@@ -1199,7 +1278,8 @@ def do_reg_test(name, key, ox, oy):
     if not m:
         return False, 'Place the mark first.'
     tx, ty = m['x'] + ox, m['y'] + oy
-    if not (TEST_ARM <= tx <= MAX_X - TEST_ARM and TEST_ARM <= ty <= MAX_Y - TEST_ARM):
+    lx, ly = limits_of(name)
+    if not (TEST_ARM <= tx <= lx - TEST_ARM and TEST_ARM <= ty <= ly - TEST_ARM):
         return False, 'That position (x %.1f, y %.1f) is too near or beyond the edge of the reach.' % (tx, ty)
     err = reg_check()
     if err:
@@ -1301,8 +1381,9 @@ def reg_post(action, data):
                 if data.get('remove'):
                     REG.get(reg_id(name), {}).pop('mark', None)
                 else:
-                    x = num(data.get('x'), 8, MAX_X - 8, 'x')
-                    y = num(data.get('y'), 8, MAX_Y - 8, 'y')
+                    lx, ly = limits_of(name)
+                    x = num(data.get('x'), 8, lx - 8, 'x')
+                    y = num(data.get('y'), 8, ly - 8, 'y')
                     REG.setdefault(reg_id(name), {})['mark'] = {'layer': key, 'x': x, 'y': y}
                 reg_save()
             return True, 'ok'
@@ -1418,7 +1499,9 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, est_request(q.get('file')))
             elif u.path == '/api/preview':
                 root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
-                self.send(200, etree.tostring(root), 'image/svg+xml')
+                if not q.get('layer'):
+                    on_bed(root)
+                self.send(200, etree.tostring(preview_frame(root)), 'image/svg+xml')
             else:
                 self.send(404, {'error': 'not found'})
         except NotReady as e:

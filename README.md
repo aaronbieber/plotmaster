@@ -166,6 +166,14 @@ it). **Settings, Drawing preparation** holds the path override, the commands (de
 `linemerge linesimplify reloop linesort`), the on/off default, the tiling defaults and a test button. It runs only while
 the plotter is idle, and Plot, Move and Test wait for it. Prepared sheets are cached in `prepared/` in the data folder.
 
+## Paper and the preview
+The **Layout** panel's **Paper** list (US and ISO sizes, 12 x 12 in, or Custom; landscape or portrait) says what is
+taped down, with its top-left corner at home. It is one setting for the plotter, whatever drawing is selected (tiling is
+remembered per drawing). The default is A3 landscape. The preview always shows everything the pen
+can reach; the dashed red line is where the paper or the reach ends, and art past it is blocked. Every job is handed to
+the engine on one A3 landscape page with the drawing's top-left corner at its own, so portrait and small pages plot where
+the preview shows them (the engine would otherwise turn or clip them).
+
 ## Layer registration
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
 land a little apart. Registration measures that and shifts a layer's coordinates to cancel it. Tolerance is about 1 mm;

@@ -76,7 +76,9 @@
   .tabs { display:flex; border-bottom:1px solid var(--line); }
   .tabs div { padding:10px 18px; background:#fff; border:1px solid var(--line); border-bottom:1px solid #fff; margin-bottom:-1px; border-radius:3px 3px 0 0; }
   .view { background:#fff; border:1px solid var(--line); border-top:0; padding:16px; }
-  #stage { position:relative; background:#fff; border:1px solid var(--line); }
+  #stage { position:relative; background:#fff; border:1px solid var(--line); overflow:hidden; aspect-ratio:%%MAX_X%% / %%MAX_Y%%; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; color:var(--mut); }
+  .row select { flex:1; max-width:240px; padding:4px; font:inherit; }
   #stage img { display:block; width:100%; }
   #stage svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   .spin { display:inline-block; width:11px; height:11px; border:2px solid #cfcfcf; border-top-color:var(--acc); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px; }
@@ -214,12 +216,18 @@
     <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
-      <p class="note">Dashed red line: the limit of what the pen can reach (x %%MAX_X%% mm, y %%MAX_Y%% mm from the top-left home corner). Anything past it is blocked.</p>
+      <p class="note">The preview is everything the pen can reach (%%MAX_X%% × %%MAX_Y%% mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked.</p>
     </div>
     <div class="below">
     <div class="panel" id="laypanel">
       <h2><span class="ic">&#9638;</span> Layout</h2>
       <div class="body">
+        <label class="row">Paper <select id="l_paper"></select></label>
+        <label class="row" id="l_orientrow">Orientation <select id="l_orient"><option value="landscape">Landscape</option><option value="portrait">Portrait</option></select></label>
+        <div class="grid2" id="l_custom" style="display:none;margin-bottom:8px">
+          <label>Width mm <input id="l_paper_w" type="number" min="20" step="0.5"></label>
+          <label>Height mm <input id="l_paper_h" type="number" min="20" step="0.5"></label>
+        </div>
         <label class="chkline" style="margin-top:0"><input type="checkbox" id="l_tiling"> Enable tiling</label>
         <div id="l_fields" style="display:none">
         <div class="grid2">
@@ -230,10 +238,10 @@
           <label>Gap mm <input id="l_gap" type="number" min="0" step="0.5"></label>
         </div>
         <label class="chkline"><input type="checkbox" id="l_rotate"> Rotate each copy 90&deg;</label>
-        <div class="note">Copies go on an A3 landscape sheet, one layer per pen.</div>
+        <div class="note">Copies start at the paper's top-left corner, one layer per pen.</div>
         </div>
         <label class="chkline"><input type="checkbox" id="l_opt"> Optimize paths with vpype</label>
-        <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing">Reset</button></div>
+        <div class="btns" id="l_btns" style="display:none"><button id="l_apply">Apply</button><button id="l_reset" title="Tiling off, default optimizing (the paper size stays)">Reset</button></div>
         <div class="note warn" id="l_warn"></div>
       </div>
     </div>
@@ -305,7 +313,7 @@ async function poll() {
     $('resume').style.display = j.paused ? '' : 'none';
     $('abort').disabled = !(j.busy || j.paused);
     document.body.classList.toggle('locked', locked());
-    $('l_apply').disabled = $('l_reset').disabled = $('l_tiling').disabled = $('l_opt').disabled = locked();
+    $('l_apply').disabled = $('l_reset').disabled = $('l_tiling').disabled = $('l_opt').disabled = $('l_paper').disabled = $('l_orient').disabled = $('l_paper_w').disabled = $('l_paper_h').disabled = locked();
     // follow the running job
     if (j.job && locked() && (curFile !== j.job.file || String(layer) !== String(j.job.layer))) {
       curFile = j.job.file; wantLayer = String(j.job.layer); markFile(); loadLayers();
@@ -365,7 +373,7 @@ function whyNoPlot(lay) {
   if (prepState === 'preparing') return 'The drawing is still being prepared.';
   if (prepState === 'error') return 'The drawing could not be prepared: see the vpype error above.';
   if (!lay) return 'The drawing is not loaded yet.';
-  if (unapplied()) return 'Tiling values were changed but not applied: press Apply.';
+  if (unapplied()) return 'Layout values were changed but not applied: press Apply.';
   if (!lay.ok) return 'Layer blocked: ' + lay.why.join('; ') + '.';
   if (!st.port) return 'The plotter is not connected.';
   if (!st.homed) return 'The head is not homed: press Home.';
@@ -450,9 +458,13 @@ function drawLayers() {
 let prepTimer = null, layFor = null, prepState = '', shownForm = '';
 function setPreparing(on) {
   $('stage').classList.toggle('prep', on);
-  if (on) $('stage').style.aspectRatio = '420 / 297';
 }
-const formValues = () => JSON.stringify([...['cols', 'rows', 'copies', 'margin', 'gap'].map(k => +$('l_' + k).value), $('l_rotate').checked, $('l_opt').checked]);
+const formValues = () => JSON.stringify([...['cols', 'rows', 'copies', 'margin', 'gap', 'paper_w', 'paper_h'].map(k => +$('l_' + k).value), $('l_paper').value, $('l_orient').value, $('l_rotate').checked, $('l_opt').checked]);
+function showPaper() {
+  const p = $('l_paper').value;
+  $('l_custom').style.display = p === 'custom' ? '' : 'none';
+  $('l_orientrow').style.display = p === 'custom' || p === '12x12' ? 'none' : '';
+}
 const unapplied = () => $('l_tiling').checked && shownForm !== '' && formValues() !== shownForm;
 function showTiling(on) { $('l_fields').style.display = on ? '' : 'none'; $('l_btns').style.display = on ? '' : 'none'; }
 function showLayout(j) {
@@ -460,6 +472,8 @@ function showLayout(j) {
   $('l_warn').textContent = (j.warnings || []).join(' ');
   if (layFor === key) return;       // don't overwrite what is being typed
   layFor = key;
+  if (!$('l_paper').options.length) for (const [id, name] of [...j.papers, ['custom', 'Custom']]) $('l_paper').add(new Option(name, id));
+  $('l_paper').value = l.paper; $('l_orient').value = l.orient; $('l_paper_w').value = l.paper_w; $('l_paper_h').value = l.paper_h; showPaper();
   for (const k of ['cols', 'rows', 'copies', 'margin', 'gap']) $('l_' + k).value = l[k];
   $('l_rotate').checked = l.rotate;
   $('l_opt').checked = l.optimize === null ? j.optimized || (j.warnings || []).some(w => /vpype was not found/.test(w)) : l.optimize;
@@ -472,9 +486,12 @@ async function postLayout(body) {
   if (!ok) { alert(j.message || j.error || 'Not saved'); return; }
   layFor = null; placing = false; info = null; loadLayers();
 }
-const applyLayout = () => { if (curFile) postLayout({tiling: $('l_tiling').checked, rows: $('l_rows').value, cols: $('l_cols').value,
+const applyLayout = () => { if (curFile) postLayout({paper: $('l_paper').value, orient: $('l_orient').value, paper_w: $('l_paper_w').value, paper_h: $('l_paper_h').value, tiling: $('l_tiling').checked, rows: $('l_rows').value, cols: $('l_cols').value,
   copies: $('l_copies').value, margin: $('l_margin').value, gap: $('l_gap').value, rotate: $('l_rotate').checked, optimize: $('l_opt').checked}); };
 $('l_apply').onclick = applyLayout;
+// with tiling off a change applies at once; with tiling on it waits for Apply
+const paperChanged = () => { showPaper(); if (!$('l_tiling').checked) applyLayout(); else updatePlot(); };
+for (const k of ['paper', 'orient', 'paper_w', 'paper_h']) $('l_' + k).onchange = paperChanged;
 $('l_tiling').onchange = () => { showTiling($('l_tiling').checked); applyLayout(); };
 $('l_opt').onchange = () => { if (!$('l_tiling').checked) applyLayout(); else updatePlot(); };   // with tiling on it waits for Apply
 for (const k of ['cols', 'rows', 'copies', 'margin', 'gap', 'rotate']) $('l_' + k).addEventListener('input', () => updatePlot());
@@ -484,9 +501,7 @@ function showPreview() {
   if (!info || layer === null) return;
   const all = $('pvall').checked;
   $('pv').src = '/api/preview?file=' + encodeURIComponent(info.file) + (all ? '' : '&layer=' + encodeURIComponent(layer)) + '&t=' + Date.now();
-  const W = info.page_w, H = info.page_h, lx = info.limits.x, ly = info.limits.y;
-  $('stage').style.aspectRatio = W + ' / ' + H;
-  $('ov').setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  $('ov').setAttribute('viewBox', '0 0 ' + info.area.x + ' ' + info.area.y);
   drawOv();
   $('pvinfo').textContent = '— ' + info.file + (all ? ', all layers' : info.kind === 'none' ? '' : ', layer ' + layer);
 }
@@ -551,9 +566,8 @@ document.querySelectorAll('#setov [data-ev]').forEach(c => { c.onchange = async 
 let placing = false, mpos = null, dragging = false;
 function drawOv() {
   if (!info) return;
-  const W = info.page_w, H = info.page_h, lx = info.limits.x, ly = info.limits.y;
-  let h = '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="none" stroke="#999" stroke-width="0.6"/>' +
-    '<rect x="0" y="0" width="' + Math.min(lx, W) + '" height="' + Math.min(ly, H) + '" fill="none" stroke="#c01c28" stroke-width="0.7" stroke-dasharray="4 3"/>';
+  const W = info.area.x, H = info.area.y, lx = info.limits.x, ly = info.limits.y;
+  let h = '<rect x="0" y="0" width="' + lx + '" height="' + ly + '" fill="none" stroke="#c01c28" stroke-width="1.4" stroke-dasharray="4 3"/>';
   for (const [x, y, w, t] of info.tiles || []) h += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + t + '" fill="none" stroke="' + (x + w > lx || y + t > ly ? '#c01c28' : '#999') + '" stroke-width="0.3"/>';
   if (placing && mpos) h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
     '<circle r="7" fill="#0b6fd122" stroke="#0b6fd1" stroke-width="0.4"/><path d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/></g>';
