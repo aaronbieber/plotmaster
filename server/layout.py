@@ -11,7 +11,6 @@ NS_I = 'http://www.inkscape.org/namespaces/inkscape'
 SVG = 'http://www.w3.org/2000/svg'
 LAB = '{%s}label' % NS_I
 GM = '{%s}groupmode' % NS_I
-SHEET_W, SHEET_H = 420.0, 297.0     # A3 landscape: page mm are then machine mm (the engine rotates portrait pages)
 DRAWABLE = {'path', 'line', 'rect', 'circle', 'ellipse', 'polyline', 'polygon', 'use', 'image', 'text'}
 DROP = {'defs', 'metadata', 'namedview', 'title', 'desc'}
 
@@ -73,18 +72,18 @@ def _layer_copy(root, find_layers, key):
     return c
 
 
-def build(root, find_layers, page, lay, tiled):
+def build(root, find_layers, page, lay, tiled, sheet):
     """Return the prepared <svg> root.
 
     root: the parsed source; find_layers: the server's layer_groups; page: (width_mm, height_mm, mm per unit).
-    With tiled false the page keeps its size and only the layers are regrouped (for vpype).
+    sheet: (width, height) mm of the tiled page, landscape, so the engine does not turn it. With tiled false the page keeps its size and only the layers are regrouped (for vpype).
     """
     w, h, scale = page
     if not (w > 0 and h > 0):
         raise ValueError('the drawing has no page size')
     vb = root.get('viewBox')
     minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
-    W, H = (SHEET_W, SHEET_H) if tiled else (w, h)
+    W, H = sheet if tiled else (w, h)
     out = etree.Element('{%s}svg' % SVG, nsmap={None: SVG, 'inkscape': NS_I})
     out.set('width', '%gmm' % W)
     out.set('height', '%gmm' % H)

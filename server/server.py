@@ -54,8 +54,16 @@ BASE_ORIGIN_SETTINGS = os.path.expanduser(_env('PLOTMASTER_ORIGIN_SETTINGS', os.
 SETTINGS = os.path.join(WEB, 'engine-settings.py')
 ORIGIN_SETTINGS = os.path.join(WEB, 'engine-origin-settings.py')
 PORT = int(_env('PLOTMASTER_PORT', _env('PLOTTER_PORT', '80')))
-MAX_X = float(_env('PLOTMASTER_MAX_X', '408'))   # mm: furthest the pen can go in x (pen overhang included)
-MAX_Y = float(_env('PLOTMASTER_MAX_Y', '295'))   # mm: furthest in y
+# The models the iDraw Inkscape extension offers. travel: the engine's figure (mm). param: the engine setting that
+# holds the Y travel. trim: how much short of it the engine's own homing move stops (A4 only).
+MODELS = {
+    1: {'name': 'iDraw A4', 'paper': 'a4', 'x': 300.0, 'y': 210.0, 'param': 'y_travel_default', 'trim': 5.0},
+    2: {'name': 'iDraw A3', 'paper': 'a3', 'x': 430.0, 'y': 297.0, 'param': 'y_travel_V3A3', 'trim': 0.0},
+    6: {'name': 'iDraw A2', 'paper': 'a2', 'x': 594.0, 'y': 432.0, 'param': 'y_travel_SEA2', 'trim': 0.0},
+    5: {'name': 'iDraw A1', 'paper': 'a1', 'x': 864.0, 'y': 594.0, 'param': 'y_travel_SEA1', 'trim': 0.0},
+    8: {'name': 'iDraw A0', 'paper': 'a0', 'x': 1189.0, 'y': 841.0, 'param': 'y_travel_SEA0', 'trim': 0.0},
+}
+MAX_MARGIN = 100.0
 os.environ['PLOTMASTER_SETTINGS'] = SETTINGS      # the helper scripts read it too
 
 NS_I = 'http://www.inkscape.org/namespaces/inkscape'
@@ -94,7 +102,7 @@ PAPERS = [  # id, name, short side mm, long side mm
     ('archa', 'US Arch A (9 x 12 in)', 9 * _IN, 12 * _IN), ('archb', 'US Arch B (12 x 18 in)', 12 * _IN, 18 * _IN),
     ('a2', 'A2 (420 x 594 mm)', 420, 594), ('a3', 'A3 (297 x 420 mm)', 297, 420), ('a4', 'A4 (210 x 297 mm)', 210, 297),
     ('a5', 'A5 (148 x 210 mm)', 148, 210), ('a6', 'A6 (105 x 148 mm)', 105, 148), ('b4', 'B4 (250 x 353 mm)', 250, 353),
-    ('b5', 'B5 (176 x 250 mm)', 176, 250), ('12x12', '12 x 12 in', 12 * _IN, 12 * _IN),
+    ('b5', 'B5 (176 x 250 mm)', 176, 250), ('a1', 'A1 (594 x 841 mm)', 594, 841), ('a0', 'A0 (841 x 1189 mm)', 841, 1189), ('12x12', '12 x 12 in', 12 * _IN, 12 * _IN),
 ]
 EDGE = 0.05      # mm: art drawn exactly on the edge is not over it
 
@@ -338,7 +346,7 @@ PAPER_KEYS = ('paper', 'orient', 'paper_w', 'paper_h')
 
 def loaded_paper():
     """What the operator has taped down: one setting for the machine, whichever drawing is selected."""
-    d = {'paper': 'a3', 'orient': 'landscape', 'paper_w': 297.0, 'paper_h': 210.0}
+    d = {'paper': model()['paper'], 'orient': 'landscape', 'paper_w': 297.0, 'paper_h': 210.0}
     d.update(CFG.get('paper') or {})
     return d
 
@@ -351,6 +359,32 @@ def layout_of(name):
     return d
 
 
+def plotter():
+    """The machine: its model, and how much of each axis the head cannot use at the far end."""
+    d = {'model': file_model(), 'margin_x': 0.0, 'margin_y': 0.0}
+    d.update(CFG.get('plotter') or {})
+    return d
+
+
+def file_model():
+    ns = {}
+    try:
+        exec(open(BASE_SETTINGS).read(), {}, ns)
+    except OSError:
+        pass
+    return ns.get('model') if ns.get('model') in MODELS else 2
+
+
+def model():
+    return MODELS[plotter()['model']]
+
+
+def reach():
+    """(x, y) mm the pen can get to from home. Home is the top-left corner, which has no margin."""
+    p, m = plotter(), model()
+    return m['x'] - p['margin_x'], m['y'] - m['trim'] - p['margin_y']
+
+
 def paper_size(lay):
     if lay['paper'] == 'custom':
         return lay['paper_w'], lay['paper_h']
@@ -361,11 +395,12 @@ def paper_size(lay):
 def limits_of(name):
     """(x, y) mm the art of this drawing may reach: the paper or the pen, whichever ends first."""
     w, h = paper_size(layout_of(name))
-    return min(MAX_X, w), min(MAX_Y, h)
+    rx, ry = reach()
+    return min(rx, w), min(ry, h)
 
 
 def on_bed(root):
-    """Put the drawing on the machine's A3 landscape bed, top-left corners together.
+    """Put the drawing on a page the size of the machine's travel, top-left corners together.
 
     The engine places art by the page: it turns portrait pages and clips to small ones. With one fixed page,
     what the preview shows is where the pen goes.
@@ -373,9 +408,10 @@ def on_bed(root):
     w, h, s = page_info(root)
     vb = root.get('viewBox')
     minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
-    root.set('width', '%gmm' % layout.SHEET_W)
-    root.set('height', '%gmm' % layout.SHEET_H)
-    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, layout.SHEET_W / s, layout.SHEET_H / s))
+    W, H = model()['x'], model()['y']
+    root.set('width', '%gmm' % W)
+    root.set('height', '%gmm' % H)
+    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, W / s, H / s))
     root.attrib.pop('preserveAspectRatio', None)
     return root
 
@@ -384,9 +420,10 @@ def preview_frame(root):
     """Show exactly the plottable area, whatever the size of the art or the paper."""
     _, _, s = page_info(root)
     minx, miny = [float(v) for v in root.get('viewBox').split()][:2]
-    root.set('width', '%gmm' % MAX_X)
-    root.set('height', '%gmm' % MAX_Y)
-    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, MAX_X / s, MAX_Y / s))
+    rx, ry = reach()
+    root.set('width', '%gmm' % rx)
+    root.set('height', '%gmm' % ry)
+    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, rx / s, ry / s))
     return root
 
 
@@ -437,12 +474,15 @@ def effective(name):
     if tiled:
         out['tiles'] = [list(r) for r in layout.tile_rects(page[0], page[1], lay)]
     geo = [name, mtime, os.path.getsize(src), tiled] + ([lay[k] for k in ('rows', 'cols', 'copies', 'margin', 'gap', 'rotate')] if tiled else [])
+    sheet = (model()['x'], model()['y'])
+    if tiled:
+        geo += list(sheet)
     tag = digest('t1', geo)
     tiledfile = os.path.join(PREP, tag + '.svg')
     with lock:
         if not os.path.isfile(tiledfile):
             os.makedirs(PREP, exist_ok=True)
-            doc = layout.build(root, layer_groups, page, lay, tiled)
+            doc = layout.build(root, layer_groups, page, lay, tiled, sheet)
             etree.ElementTree(doc).write(tiledfile + '.tmp')
             os.replace(tiledfile + '.tmp', tiledfile)
             prep_trim()
@@ -583,8 +623,9 @@ _bounds_cache = {}
 def info_for(name):
     eff = effective(name)
     lx, ly = limits_of(name)
+    rx, ry = reach()
     pw, ph = paper_size(eff['layout'])
-    base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': MAX_X, 'y': MAX_Y}, 'paper': {'w': pw, 'h': ph},
+    base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
             'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(name), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
@@ -609,10 +650,10 @@ def info_for(name):
         else:
             if b[2] > lx + EDGE:
                 ok = False
-                why.append('reaches x=%.0f mm (%s ends at %.0f)' % (b[2], 'the paper' if pw < MAX_X else "the pen's reach", lx))
+                why.append('reaches x=%.1f mm (%s ends at %.1f)' % (b[2], 'the paper' if pw < rx else "the pen's reach", lx))
             if b[3] > ly + EDGE:
                 ok = False
-                why.append('reaches y=%.0f mm (%s ends at %.0f)' % (b[3], 'the paper' if ph < MAX_Y else "the pen's reach", ly))
+                why.append('reaches y=%.1f mm (%s ends at %.1f)' % (b[3], 'the paper' if ph < ry else "the pen's reach", ly))
             if b[0] < -EDGE or b[1] < -EDGE:
                 ok = False
                 why.append('goes above or left of the page origin')
@@ -660,13 +701,18 @@ def machine_apply():
     MEFF.clear()
     MEFF.update(base)
     MEFF.update(CFG['machine'])
+    over = dict(CFG['machine'])
+    if CFG.get('plotter'):
+        p = plotter()
+        over['model'] = p['model']
+        over[model()['param']] = round((model()['y'] - p['margin_y']) / 25.4, 4)   # the engine wants inches; homing uses it
     extra = '\n# --- saved in Plotmaster Settings (overrides the lines above) ---\n' + ''.join(
-        '%s = %s\n' % (k, _num(v)) for k, v in CFG['machine'].items())
+        '%s = %s\n' % (k, _num(v)) for k, v in over.items())
     os.makedirs(WEB, exist_ok=True)
     for src, dst in ((BASE_SETTINGS, SETTINGS), (BASE_ORIGIN_SETTINGS, ORIGIN_SETTINGS)):
         tmp = dst + '.tmp'
         with open(tmp, 'w') as f:
-            f.write(open(src).read().rstrip('\n') + '\n' + (extra if CFG['machine'] else ''))
+            f.write(open(src).read().rstrip('\n') + '\n' + (extra if over else ''))
         os.replace(tmp, dst)
 
 
@@ -677,6 +723,9 @@ def cfg_load():
         CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
         CFG['prep'] = d.get('prep') or {}
         CFG['paper'] = d.get('paper') or {}
+        p = d.get('plotter') or {}
+        if p.get('model') in MODELS:
+            CFG['plotter'] = p
         for k, v in (d.get('machine') or {}).items():
             if k in MACHINE and isinstance(v, (int, float)) and not isinstance(v, bool) and MACHINE[k][0] <= v <= MACHINE[k][1]:
                 CFG['machine'][k] = v
@@ -795,6 +844,7 @@ def settings_view():
     with lock:
         return {'url_set': bool(CFG['url']), 'url_masked': mask_url(CFG['url']) if CFG['url'] else '',
                 'events': dict(CFG['events']), 'last': dict(NOTE_LAST) or None,
+                'plotter': dict(plotter(), models=[[k, m['name']] for k, m in MODELS.items()], reach=list(reach())),
                 'prep': dict(prep_cfg(), found=vpype_path(), version=vpype_version(vpype_path())),
                 'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
                             for k in MACHINE}}
@@ -833,6 +883,20 @@ def settings_post(data):
             _versions.clear()
             prep_errors.clear()
         mach, reset = data.get('machine'), data.get('machine_reset')
+        plot = data.get('plotter')
+        new_plot = None
+        if plot:
+            if state['busy'] or state['paused']:
+                return False, 'Machine settings can only change while the plotter is idle (nothing running or paused).'
+            old = plotter()
+            try:
+                mid = int(num(plot.get('model', old['model']), 1, 8, 'model'))
+                if mid not in MODELS:
+                    return False, 'Unknown plotter model'
+                new_plot = {'model': mid, 'margin_x': num(plot.get('margin_x', old['margin_x']), 0, MAX_MARGIN, 'X margin'),
+                            'margin_y': num(plot.get('margin_y', old['margin_y']), 0, MAX_MARGIN, 'Y margin')}
+            except ValueError as e:
+                return False, str(e)
         if mach or reset:
             if state['busy'] or state['paused']:
                 return False, 'Machine settings can only change while the plotter is idle (nothing running or paused).'
@@ -851,6 +915,13 @@ def settings_post(data):
                     if v != base.get(k):
                         new[k] = int(v) if v == int(v) else v
             CFG['machine'] = new
+        if new_plot:
+            old = plotter()
+            CFG['plotter'] = new_plot
+            if (old['model'], old['margin_y']) != (new_plot['model'], new_plot['margin_y']):
+                # the home corner is measured from the far switch, so the old position no longer means anything
+                state.update(homed=False, pos=None, msg='The plotter settings changed: press Home before plotting.')
+        if new_plot or mach or reset:
             machine_apply()
         cfg_save()
     return True, 'saved'
@@ -1555,8 +1626,7 @@ class H(BaseHTTPRequestHandler):
 
 
 PAGE = (open(os.path.join(ROOT, 'web', 'index.html'), encoding='utf-8').read()
-        .replace('%%DRAWINGS_HINT%%', _env('PLOTMASTER_DRAWINGS_HINT', DRAW))
-        .replace('%%MAX_X%%', '%g' % MAX_X).replace('%%MAX_Y%%', '%g' % MAX_Y))
+        .replace('%%DRAWINGS_HINT%%', _env('PLOTMASTER_DRAWINGS_HINT', DRAW)))
 LOGO = open(os.path.join(ROOT, 'web', 'plotmaster.svg'), encoding='utf-8').read()
 
 if __name__ == '__main__':
@@ -1564,6 +1634,7 @@ if __name__ == '__main__':
     reg_load()
     cfg_load()
     machine_apply()
+    os.environ['PLOTMASTER_ENGINE_SETTINGS'] = SETTINGS     # what regmove.py reads
     layouts_load()
     threading.Thread(target=prep_worker, daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()

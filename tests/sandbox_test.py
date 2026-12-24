@@ -124,7 +124,11 @@ def calls():
 
 try:
     page = call('/')[1].decode()
-    check('page is Plotmaster and has the limits filled in', 'Plotmaster' in page and '%%' not in page and '408 × 295 mm' in page)
+    check('page is Plotmaster and has the limits filled in', 'Plotmaster' in page and '%%' not in page and 'id="p_model"' in page)
+    sv = J('/api/settings')[1]['plotter']
+    check('model from the settings file, no margins yet', sv['model'] == 2 and sv['reach'] == [430, 297], sv)
+    sv = J('/api/settings', {'plotter': {'model': 2, 'margin_x': 22, 'margin_y': 2}})[1]['plotter']
+    check('margins set the reach', sv['reach'] == [408, 295], sv)
     check('logo served', b'<svg' in call('/logo.svg')[1])
     i = J('/api/layers?file=t.svg')[1]
     check('two layers, layer 2 within limits', len(i['layers']) == 2 and i['layers'][1]['ok'], i)
@@ -159,7 +163,7 @@ try:
     sv = J('/api/settings')[1]['machine']
     check('machine values listed', sv['speed_pendown']['value'] == 2000 and sv['speed_pendown']['base'] == 2000, sv.get('speed_pendown'))
     base_txt = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'idrawcli-settings.py')).read()
-    check('base file is unchanged and no overrides yet', '# --- saved in Plotmaster' not in open(DATA + '/engine-settings.py').read())
+    check('no speed overrides yet', 'speed_pendown = 2000' not in open(DATA + '/engine-settings.py').read().split('# --- saved')[-1])
     est0 = J('/api/estimate?file=t.svg')[1]['1']['seconds']
     c, r = J('/api/settings', {'machine': {'speed_pendown': 1500, 'pen_pos_down': 6.5, 'speed_penup': 8000}})
     gen = open(DATA + '/engine-settings.py').read(); gen_o = open(DATA + '/engine-origin-settings.py').read()
@@ -175,7 +179,22 @@ try:
     J('/api/abort', {}); idle(); os.remove(T + '/slow')
     c, r = J('/api/settings', {'machine_reset': True})
     J('/api/home', {}); idle()
-    check('reset returns to the file values', c == 200 and r['machine']['speed_pendown']['value'] == 2000 and '# --- saved' not in open(DATA + '/engine-settings.py').read())
+    check('reset returns to the file values', c == 200 and r['machine']['speed_pendown']['value'] == 2000 and 'speed_pendown = 1500' not in open(DATA + '/engine-settings.py').read())
+
+    # plotter model and margins
+    J('/api/home', {}); idle()
+    J('/api/settings', {'plotter': {'margin_x': 30}})
+    check('an X margin change keeps the home position', J('/api/status')[1]['homed'])
+    J('/api/settings', {'plotter': {'model': 1, 'margin_x': 0, 'margin_y': 3}})
+    s = J('/api/status')[1]; sv = J('/api/settings')[1]['plotter']
+    check('a model change needs homing again', not s['homed'] and sv['reach'] == [300, 202], (s['homed'], sv['reach']))
+    gen = open(DATA + '/engine-origin-settings.py').read()
+    check('model and Y travel reach the engine', '\nmodel = 1\n' in gen and 'y_travel_default = %g' % round(207 / 25.4, 4) in gen, gen[-150:])
+    check('unknown model refused', J('/api/settings', {'plotter': {'model': 3}})[0] == 409)
+    J('/api/settings', {'plotter': {'model': 2, 'margin_x': 22, 'margin_y': 2}})
+    check('A3 with 2 mm gives the known homing distance', 'y_travel_V3A3 = 11.6142' in open(DATA + '/engine-origin-settings.py').read())
+
+    J('/api/home', {}); idle(); got.clear()
 
     # notifications
     check('no address yet', J('/api/settings')[1]['url_set'] is False)
@@ -214,7 +233,7 @@ try:
     lay = {'file': 'c.svg', 'tiling': True, 'rows': 2, 'cols': 3, 'copies': 5, 'margin': 5, 'gap': 3, 'rotate': False, 'optimize': False}
     check('layout saved', J('/api/layout', lay)[0] == 200)
     i = J('/api/layers?file=c.svg')[1]
-    check('sheet is A3 landscape with 5 copies', i['page_w'] == 420 and len(i['tiles']) == 5 and len(i['layers']) == 2, i)
+    check('the sheet is the size of the A3 travel, with 5 copies', i['page_w'] == 430 and len(i['tiles']) == 5 and len(i['layers']) == 2, i)
     b = i['layers'][0]['bounds']
     check('layer 1 spans every copy', [round(v) for v in b] == [5, 5, 311, 128], b)
     check('tiled layout has its own offsets', i['layers'][0]['offset'] == [0.0, 0.0], i['layers'][0])
@@ -242,7 +261,7 @@ try:
     check('default paper is A3 landscape, reach is the limit', i['limits'] == {'x': 408, 'y': 295}, i['limits'])
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
     i = J('/api/layers?file=c.svg')[1]
-    check('art past the paper is blocked and said so', i['limits'] == {'x': 90, 'y': 200} and not i['layers'][0]['ok'] and 'the paper ends at 90' in i['layers'][0]['why'][0], i['layers'][0])
+    check('art past the paper is blocked and said so', i['limits'] == {'x': 90, 'y': 200} and not i['layers'][0]['ok'] and 'the paper ends at 90.0' in i['layers'][0]['why'][0], i['layers'][0])
     check('mark must sit on the paper', J('/api/reg/mark', {'file': 'c.svg', 'layer': '1', 'x': 100, 'y': 50})[0] == 409)
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 5, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
     i = J('/api/layers?file=c.svg')[1]
@@ -253,7 +272,7 @@ try:
     i = J('/api/layers?file=p.svg')[1]
     check('bounds are from the page corner', [round(v) for v in i['layers'][0]['bounds']] == [10, 10, 40, 50], i['layers'][0])
     J('/api/home', {}); idle(); J('/api/plot', {'file': 'p.svg', 'layer': 'all'}); idle()
-    check('portrait drawing is plotted on the landscape bed', 'width="420mm" height="297mm" viewBox="10 10 420 297"' in open(DATA + '/jobs/job.svg').read())
+    check('portrait drawing is plotted on the landscape bed', 'width="430mm" height="297mm" viewBox="10 10 430 297"' in open(DATA + '/jobs/job.svg').read())
     check('the loaded paper applies to every drawing', J('/api/layers?file=t.svg')[1]['limits'] == {'x': 105, 'y': 148})
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     check('resetting a layout leaves the paper', J('/api/layers?file=c.svg')[1]['limits'] == {'x': 105, 'y': 148})

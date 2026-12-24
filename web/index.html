@@ -76,7 +76,7 @@
   .tabs { display:flex; border-bottom:1px solid var(--line); }
   .tabs div { padding:10px 18px; background:#fff; border:1px solid var(--line); border-bottom:1px solid #fff; margin-bottom:-1px; border-radius:3px 3px 0 0; }
   .view { background:#fff; border:1px solid var(--line); border-top:0; padding:16px; }
-  #stage { position:relative; background:#fff; border:1px solid var(--line); overflow:hidden; aspect-ratio:%%MAX_X%% / %%MAX_Y%%; }
+  #stage { position:relative; background:#fff; border:1px solid var(--line); overflow:hidden; aspect-ratio:410 / 297; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; color:var(--mut); }
   .row select { flex:1; max-width:240px; padding:4px; font:inherit; }
   #stage img { display:block; width:100%; }
@@ -101,7 +101,7 @@
   #setov .sec.nest .in { margin:10px 16px 0; padding:0 0 0 12px; border-left:3px solid #cfe0f3; }
   #setov .mrow { display:grid; grid-template-columns:1fr 90px; gap:2px 8px; align-items:center; margin:4px 0; }
   #setov .mrow small { grid-column:1; color:var(--mut); }
-  #setov .mrow input { width:90px; box-sizing:border-box; }
+  #setov .mrow input, #setov .mrow select { width:90px; box-sizing:border-box; }
   #setov label.chk { display:flex; gap:8px; align-items:flex-start; margin:7px 0; cursor:pointer; }
   #setov label.chk small { display:block; color:var(--mut); }
   #wh_url { width:100%; padding:6px 8px; border:1px solid #ccc; border-radius:3px; font:inherit; }
@@ -122,8 +122,12 @@
       <section class="sec">
         <h3>Machine</h3>
         <div class="in">
-          <div class="note" style="margin:0 0 6px">Speeds and pen lift, used by plots, moves and Home. Saved on the plotter and applied from the next action; they cannot change while something is running or paused. “File” is the value in the engine settings file.</div>
+          <div class="note" style="margin:0 0 6px">The plotter model, speeds, pen lift and margins, used by plots, moves and Home. Saved on the plotter and applied from the next action; they cannot change while something is running or paused. “File” is the value in the engine settings file.</div>
+          <div class="mrow"><label for="p_model">Plotter model</label><select id="p_model"></select><small>Sets the page size the machine can travel. Check it before pressing Home.</small></div>
           <div id="mach"></div>
+          <div class="mrow"><label for="p_margin_x">X margin (mm)</label><input id="p_margin_x" type="number" min="0" max="100" step="0.5"><small>Unusable at the far (right) end of the X axis.</small></div>
+          <div class="mrow"><label for="p_margin_y">Y margin (mm)</label><input id="p_margin_y" type="number" min="0" max="100" step="0.5"><small>Unusable at the far (bottom) end of the Y axis. Changing it or the model means homing again.</small></div>
+          <div class="note" id="p_reach"></div>
           <div class="btns"><button id="m_save">Save machine settings</button><button id="m_reset">Back to file values</button></div>
           <div class="note" id="m_res"></div>
         </div>
@@ -216,7 +220,7 @@
     <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
-      <p class="note">The preview is everything the pen can reach (%%MAX_X%% × %%MAX_Y%% mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked.</p>
+      <p class="note">The preview is everything the pen can reach (<span id="reach">…</span> mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked.</p>
     </div>
     <div class="below">
     <div class="panel" id="laypanel">
@@ -276,6 +280,10 @@ async function api(path, body) {
 const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = String(s%60).padStart(2,'0'); return h ? h+':'+String(m).padStart(2,'0')+':'+x : m+':'+x; };   // 11:36, 1:02:05; no leading zero on the first unit
 const locked = () => !!(st.busy || st.paused);
 const layerMsg = t => { $('layers').innerHTML = '<div class="layer ph"><div><b></b><small>&nbsp;</small></div></div>'; $('layers').querySelector('b').textContent = t; };
+const busyText = (el, text) => {      // rewritten only when the text changes, so the throbber keeps turning smoothly
+  if (el.dataset.busy === text && el.querySelector('.spin')) return;
+  el.innerHTML = '<span class="spin"></span>'; el.append(text); el.dataset.busy = text;
+};
 const setPill = (el, text, cls) => { el.textContent = text; el.className = 'pill ' + cls; };
 
 async function poll() {
@@ -326,7 +334,7 @@ function showEst() {
   const e = est[layer], el = $('pest');
   if (!info || layer === null) { el.textContent = '–'; return; }
   if (!e || e.status === 'calculating' || e.status === 'queued') {
-    el.innerHTML = '<span class="spin"></span>' + (e && e.status === 'queued' && st.busy ? 'waiting for the plotter to be idle…' : 'calculating…');
+    busyText(el, e && e.status === 'queued' && st.busy ? 'waiting for the plotter to be idle…' : 'calculating…');
   } else if (e.status === 'error') { el.textContent = 'unavailable'; }
   else { el.textContent = '≈ ' + hms(e.seconds); el.title = e.lifts + ' pen lifts, ' + e.down_m + ' m pen down, ' + e.up_m + ' m pen up'; }
 }
@@ -423,8 +431,9 @@ async function loadLayers(quiet) {
   prepState = j.preparing ? 'preparing' : j.error ? 'error' : '';
   setPreparing(!!j.preparing);
   if (prepState) {
-    info = null; layer = null; layerMsg(j.preparing ? 'Preparing with vpype…' : 'vpype failed: ' + j.error);
-    $('sfile').textContent = name; $('sup').textContent = $('spage').textContent = '–';
+    info = null; layer = null; if (j.error) layerMsg('vpype failed: ' + j.error);
+    $('sfile').textContent = name; $('sup').textContent = '–';
+    if (j.preparing) busyText($('spage'), 'optimizing with vpype…'); else $('spage').textContent = '–';
     $('pv').removeAttribute('src'); $('ov').innerHTML = ''; $('pvinfo').textContent = '— ' + name; $('pest').textContent = '–'; updatePlot();
     if (j.preparing) prepTimer = setTimeout(() => { if (name === curFile) loadLayers(true); }, 2000);
     return;
@@ -458,6 +467,7 @@ function drawLayers() {
 let prepTimer = null, layFor = null, prepState = '', shownForm = '';
 function setPreparing(on) {
   $('stage').classList.toggle('prep', on);
+  $('layers').style.display = on ? 'none' : '';     // nothing to list until the drawing is ready
 }
 const formValues = () => JSON.stringify([...['cols', 'rows', 'copies', 'margin', 'gap', 'paper_w', 'paper_h'].map(k => +$('l_' + k).value), $('l_paper').value, $('l_orient').value, $('l_rotate').checked, $('l_opt').checked]);
 function showPaper() {
@@ -502,6 +512,8 @@ function showPreview() {
   const all = $('pvall').checked;
   $('pv').src = '/api/preview?file=' + encodeURIComponent(info.file) + (all ? '' : '&layer=' + encodeURIComponent(layer)) + '&t=' + Date.now();
   $('ov').setAttribute('viewBox', '0 0 ' + info.area.x + ' ' + info.area.y);
+  $('stage').style.aspectRatio = info.area.x + ' / ' + info.area.y;
+  $('reach').textContent = info.area.x + ' × ' + info.area.y;
   drawOv();
   $('pvinfo').textContent = '— ' + info.file + (all ? ', all layers' : info.kind === 'none' ? '' : ', layer ' + layer);
 }
@@ -522,11 +534,16 @@ function showMachine(m) {
 }
 async function loadSettings() {
   const {j} = await api('/api/settings');
-  showMachine(j.machine); showPrep(j.prep);
+  showPlotter(j.plotter); showMachine(j.machine); showPrep(j.prep);
   $('wh_cur').textContent = j.url_set ? 'Saved: ' + j.url_masked : 'No address saved yet.';
   document.querySelectorAll('#setov [data-ev]').forEach(c => { c.checked = !!j.events[c.dataset.ev]; });
   $('wh_res').textContent = j.last ? 'Last message (' + j.last.event + '): ' + (j.last.ok ? 'sent, ' : 'FAILED, ') + j.last.detail + ' at ' + new Date(j.last.t * 1000).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'}).toLowerCase() : '';
   $('wh_test').disabled = $('wh_clear').disabled = !j.url_set;
+}
+function showPlotter(p) {
+  if (!$('p_model').options.length) for (const [id, name] of p.models) $('p_model').add(new Option(name, id));
+  $('p_model').value = p.model; $('p_margin_x').value = p.margin_x; $('p_margin_y').value = p.margin_y;
+  $('p_reach').textContent = 'The pen can reach ' + p.reach[0] + ' × ' + p.reach[1] + ' mm.';
 }
 function showPrep(p) {
   $('vp_found').textContent = p.version ? 'Found: ' + p.version + ' at ' + p.found : 'Not found. Install it, or give its path below.';
@@ -547,11 +564,11 @@ async function saveMachine(body) {
   $('m_res').textContent = 'Saving…';
   const {ok, j} = await api('/api/settings', body);
   if (!ok) { $('m_res').textContent = j.message || j.error || 'Not saved'; return; }
-  showMachine(j.machine); $('m_res').textContent = 'Saved. Applies from the next plot, move or Home.';
-  loadEstimate();
+  showPlotter(j.plotter); showMachine(j.machine); $('m_res').textContent = 'Saved. Applies from the next plot, move or Home.';
+  layFor = null; loadLayers(); poll();
 }
-$('m_save').onclick = () => { const m = {}; MFIELDS.forEach(([k]) => { m[k] = $('m_' + k).value; }); saveMachine({machine: m}); };
-$('m_reset').onclick = () => { if (confirm('Go back to the values in the engine settings file?')) saveMachine({machine_reset: true}); };
+$('m_save').onclick = () => { const m = {}; MFIELDS.forEach(([k]) => { m[k] = $('m_' + k).value; }); saveMachine({machine: m, plotter: {model: $('p_model').value, margin_x: $('p_margin_x').value, margin_y: $('p_margin_y').value}}); };
+$('m_reset').onclick = () => { if (confirm('Go back to the speeds and pen lift in the engine settings file? The model and margins stay.')) saveMachine({machine_reset: true}); };
 $('wh_save').onclick = async () => {
   const u = $('wh_url').value.trim(); if (!u) return;
   const {ok, j} = await api('/api/settings', {url: u});

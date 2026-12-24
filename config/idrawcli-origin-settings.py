@@ -11,4 +11,3 @@ pen_delay_down = 100
 pen_delay_up = 0
 reordering = 0
 port_config = 1
-y_travel_V3A3 = 11.614   # 295 mm: 2.1.7 moved 2 mm short of 297 on machine_origin

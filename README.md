@@ -96,7 +96,6 @@ kills the plot in progress).
 | `PLOTMASTER_DRAWINGS` | `~/drawings` | Folder scanned for `*.svg` (newest first). |
 | `PLOTMASTER_DATA` | `~/.plotmaster` | Jobs, caches, settings, logs (see [Files](#files-and-data)). |
 | `PLOTMASTER_TTY` | `/dev/ttyACM0` | Serial device, used to spot a USB reset or loss. The engine finds the board by itself. |
-| `PLOTMASTER_MAX_X`, `PLOTMASTER_MAX_Y` | `408`, `295` | Furthest the **pen** can reach (mm from the top-left home corner). See below. |
 | `PLOTMASTER_SETTINGS` | `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the data folder. |
 | `PLOTMASTER_ORIGIN_SETTINGS` | `config/idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
 | `PLOTMASTER_DRAWINGS_HINT` | the drawings path | Shown on the page as where to save files (e.g. `\\plotter\drawings`). |
@@ -104,18 +103,17 @@ kills the plot in progress).
 | `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
 | `PLOTMASTER_SEC_PER_M_DOWN`, `PLOTMASTER_SEC_PER_LIFT`, `PLOTMASTER_REF_SPEED_PENDOWN` | `31.0`, `0.58`, `2000` | Time-estimate model, see [How it works](#time-estimates). The first was fitted with `speed_pendown` at the third value; the estimate scales it when the speed changes. The pen-up speed is read from the settings, so `PLOTMASTER_UP_MM_PER_MIN` is gone. |
 
-**Reach limits.** `MAX_X` and `MAX_Y` are the furthest the *pen* reaches, not the machine's travel: on the author's A3 the
-pen holder overhangs the carriage by about 10 mm on the right, so x is limited to 408 mm although the page is 420 mm wide.
-Measure yours with a pen and a pen-up rectangle (`tools/` has no jig; use a short test drawing near each edge). The left,
-top and bottom edges were not checked on the author's machine. Drawing geometry past a limit (or left of or above the
-page origin) blocks that layer from plotting, with the reason on its row.
+**Plotter model and margins** (**Settings, Machine**). The model is the list the iDraw Inkscape extension offers (A4, A3,
+A2, A1, A0). It sets the travel the engine assumes, including **how far Home moves** from the limit switches, so check
+it before pressing Home. Travel (mm): A4 300 x 210 (the engine homes 5 mm short), A3 430 x 297, A2 594 x 432, A1
+864 x 594, A0 1189 x 841. The **X and Y margins** are what the head cannot use at the far (right and bottom) ends; home,
+the top-left corner, has none. Reach = travel minus margins. On the author's A3 the margins are 22 (the pen holder meets
+the frame past x = 408) and 2 (Home stops 2 mm short of 297). Only that A3 has been tried.
 
 **Engine settings** (`config/idrawcli-settings.py`, plain `name = value` lines read by the engine): `model` (2 = A3),
 `accel`, `speed_pendown`, `speed_penup`, `pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`,
 `pen_delay_down`, `pen_delay_up`, `reordering` (0 keeps drawing order), `port_config`. The shipped file holds the
-author's values (pen down at 2000 mm/min, pen up at 8000, Z 0.5 up and 5.0 down). The origin file adds
-`y_travel_V3A3 = 11.614` so that homing travels 295 mm instead of the 297 mm the engine assumes (the maker's old Inkscape
-extension stopped 2 mm short of 297 on the author's machine, and `MAX_Y` matches it).
+author's values (pen down at 2000 mm/min, pen up at 8000, Z 0.5 up and 5.0 down). 
 
 **Changing them from the page.** **Settings** (gear) lists nine of these values: `speed_pendown`, `speed_penup`, `accel`,
 `pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`, `pen_delay_down`, `pen_delay_up`, each with the value in
