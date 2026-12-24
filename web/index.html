@@ -231,7 +231,7 @@
     <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
-      <p class="note">The preview is everything the pen can reach (<span id="reach">…</span> mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked.</p>
+      <p class="note">The preview is everything the pen can reach (<span id="reach">…</span> mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked. Dashed gray: the drawing's page (one box per copy when tiling).</p>
     </div>
     <div class="below">
     <div class="col">
@@ -384,7 +384,7 @@ function updateStart() {
   $('splace').disabled = !free; $('splace').textContent = placing === 'start' ? 'Done placing' : 'Place start mark'; $('splace').classList.toggle('on', placing === 'start');
   $('s_turns').disabled = $('s_size').disabled = !free;
   $('sclear').style.display = sm && free ? '' : 'none';
-  $('snote').textContent = !have ? '' : placing === 'start' ? 'Drag the green spiral anywhere in the preview, usually onto scrap.'
+  $('snote').textContent = !have ? '' : placing === 'start' ? 'Drag the green circle anywhere in the preview, usually onto scrap.'
     : !sm ? 'Off. Place one to have a spiral drawn just before every plot, to get a dry pen flowing.'
     : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. Margin and pen offset do not move it.';
 }
@@ -397,7 +397,7 @@ function updateReg() {
   $('regx').disabled = $('regy').disabled = !free;
   $('rclear').style.display = mk && !locked() ? '' : 'none';
   $('roff').style.visibility = free && (+$('regx').value || +$('regy').value) ? '' : 'hidden';    // only when there is something to clear
-  $('regnote').textContent = !have ? '' : placing === 'swap' ? 'Drag the blue cross anywhere in the preview. It may sit off the paper, on scrap.'
+  $('regnote').textContent = !have ? '' : placing === 'swap' ? 'Drag the green circle anywhere in the preview. It may sit off the paper, on scrap.'
     : !mk ? 'No mark yet: press Place mark.'
     : 'Mark at x ' + mk.x.toFixed(1) + ', y ' + mk.y.toFixed(1) + ' mm. The offset moves the mark and every plot until you change it.'
       + (st.homed ? '' : ' Home the head to draw or move to it.');
@@ -628,18 +628,26 @@ let placing = false, mpos = null, dragging = false;
 function drawOv() {
   if (!info) return;
   const W = info.area.x, H = info.area.y, lx = info.limits.x, ly = info.limits.y;
-  let h = '<rect x="0" y="0" width="' + lx + '" height="' + ly + '" fill="none" stroke="#c01c28" stroke-width="1.4" stroke-dasharray="4 3"/>';
-  for (const [x, y, w, t] of info.tiles || []) h += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + t + '" fill="none" stroke="' + (x + w > lx || y + t > ly ? '#c01c28' : '#999') + '" stroke-width="0.3"/>';
+  // Guide lines, dashed alike. Each is kept half its width inside the preview's edges so none of it is cut off.
+  const k = $('ov').getBoundingClientRect().width / W;             // screen px per mm
+  const guide = (x, y, w, t, color, width) => {
+    const x0 = Math.max(x, width / 2), y0 = Math.max(y, width / 2);
+    return '<rect x="' + x0 + '" y="' + y0 + '" width="' + (Math.min(x + w, W - width / 2) - x0) + '" height="' + (Math.min(y + t, H - width / 2) - y0) + '" fill="none" stroke="' + color + '" stroke-width="' + width + '" stroke-dasharray="7 2"/>';
+  };
+  const red = k ? Math.max(1.4 - 1 / k, 0.4) : 1.4;               // 1 px thinner than 1.4 mm
+  let h = guide(0, 0, lx, ly, '#c01c28', red);
+  const pages = info.tiled ? info.tiles : [[info.layout.margin, info.layout.margin, info.page_w, info.page_h]];
+  for (const [x, y, w, t] of pages) h += guide(x, y, w, t, x + w > lx || y + t > ly ? '#c01c28' : '#999', 0.3);
   const m = info.mark;
-  if (m && placing !== 'swap') h += '<path transform="translate(' + m.x + ' ' + m.y + ')" d="M-5 0H5M0 -5V5" stroke="#0b6fd1" stroke-width="0.6" fill="none"/>';
+  if (m && placing !== 'swap') h += '<path transform="translate(' + m.x + ' ' + m.y + ')" d="M-5 0H5M0 -5V5" stroke="#000" stroke-width="0.6" fill="none"/>';
   const sm = info.start;
-  if (sm && placing !== 'start') h += '<path transform="translate(' + sm.x + ' ' + sm.y + ')" d="' + spiral(info.spiral) + '" stroke="#1a7f37" stroke-width="0.5" fill="none"/>';
+  if (sm && placing !== 'start') h += '<path transform="translate(' + sm.x + ' ' + sm.y + ')" d="' + spiral(info.spiral) + '" stroke="#000" stroke-width="0.5" fill="none"/>';
   const half = placing === 'start' ? info.spiral.size / 2 : 5;
-  if (placing && mpos) {
-    const c = placing === 'start' ? '#1a7f37' : '#0b6fd1';
+  if (placing && mpos) {      // the drag handle: a green ring around a "move" icon
+    const green = '#1a7f37', line = 'fill="none" stroke="' + green + '" stroke-width="2" vector-effect="non-scaling-stroke"';
     h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
-      '<circle r="' + Math.max(7, half + 2) + '" fill="' + c + '22" stroke="' + c + '" stroke-width="0.4"/><path d="' +
-      (placing === 'start' ? spiral(info.spiral) : 'M-5 0H5M0 -5V5') + '" stroke="' + c + '" stroke-width="0.6" fill="none"/></g>';
+      '<circle r="' + Math.max(7, half + 2) + '" ' + line.replace('fill="none"', 'fill="transparent"') + '/>' +
+      '<path d="M-4.5 0H4.5M0 -4.5V4.5M-3 -1.5L-4.5 0L-3 1.5M3 -1.5L4.5 0L3 1.5M-1.5 -3L0 -4.5L1.5 -3M-1.5 3L0 4.5L1.5 3" ' + line + ' stroke-linecap="round" stroke-linejoin="round"/></g>';
   }
   $('ov').innerHTML = h;
   const g = $('grab'); if (!g) return;
@@ -704,6 +712,7 @@ $('plot').onclick = async () => {
   if (!info || $('plot').disabled) return;
   const {j} = await api('/api/plot', {file: info.file, layer: layer}); if (!j.ok) alert(j.message || j.error); poll();
 };
+window.addEventListener('resize', () => { if (!dragging) drawOv(); });   // the line widths depend on the scale
 $('refresh').onclick = loadFiles;
 $('search').oninput = drawFiles;
 loadFiles().then(poll); setInterval(poll, 1500);
