@@ -114,3 +114,118 @@ def build(root, find_layers, page, lay, tiled, sheet):
             for child in src:
                 tile.append(copy.deepcopy(child))
     return out
+
+
+# ---- where the pen first touches and last lifts, for the preview
+TOKEN = re.compile(r'([MmLlHhVvCcSsQqTtAaZz])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)')
+NARGS = {'M': 2, 'L': 2, 'H': 1, 'V': 1, 'C': 6, 'S': 4, 'Q': 4, 'T': 2, 'A': 7, 'Z': 0}
+
+
+def path_ends(d):
+    """(first, last) points of what path data draws, or None if it draws nothing."""
+    pos, i, cmd = 0, 0, None
+    x = y = x0 = y0 = 0.0
+    first = last = None
+
+    def number(flag):
+        nonlocal pos
+        while pos < len(d) and d[pos] in ' ,\t\r\n':
+            pos += 1
+        if flag:                      # arc flags may be written with nothing between them
+            v = d[pos:pos + 1]
+            if v not in ('0', '1'):
+                return None
+            pos += 1
+            return float(v)
+        m = TOKEN.match(d, pos)
+        if not m or not m.group(2):
+            return None
+        pos = m.end()
+        return float(m.group(2))
+
+    while True:
+        while pos < len(d) and d[pos] in ' ,\t\r\n':
+            pos += 1
+        m = TOKEN.match(d, pos)
+        if m and m.group(1):
+            cmd, pos = m.group(1), m.end()
+        elif not m or cmd is None or cmd in 'Zz':
+            break
+        up = cmd.upper()
+        a = [number(up == 'A' and k in (3, 4)) for k in range(NARGS[up])]
+        if None in a:
+            break
+        rel = cmd.islower()
+        sx, sy = x, y
+        if up == 'Z':
+            x, y = x0, y0
+        elif up == 'H':
+            x = a[0] + (x if rel else 0)
+        elif up == 'V':
+            y = a[0] + (y if rel else 0)
+        else:
+            x, y = a[-2] + (x if rel else 0), a[-1] + (y if rel else 0)
+        if up == 'M':
+            x0, y0 = x, y
+            cmd = 'l' if rel else 'L'          # further pairs are lines
+            continue
+        first = first or (sx, sy)
+        last = (x, y)
+    return (first, last) if first else None
+
+
+def _num(e, k):
+    m = re.match(r'\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?', e.get(k) or '')
+    return float(m.group(0)) if m else 0.0
+
+
+def _ends_of(e):
+    """(first, last) of one element in its own units, started where the engine starts it."""
+    tag = _local(e)
+    if tag == 'path':
+        return path_ends(e.get('d') or '')
+    if tag == 'line':
+        return (_num(e, 'x1'), _num(e, 'y1')), (_num(e, 'x2'), _num(e, 'y2'))
+    if tag in ('polyline', 'polygon'):
+        v = [float(n) for n in re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', e.get('points') or '')]
+        if len(v) < 4:
+            return None
+        first = (v[0], v[1])
+        return first, first if tag == 'polygon' else (v[len(v) // 2 * 2 - 2], v[len(v) // 2 * 2 - 1])
+    if tag == 'rect' and _num(e, 'width') and _num(e, 'height'):
+        p = (_num(e, 'x') + _num(e, 'rx'), _num(e, 'y'))
+        return p, p
+    if tag in ('circle', 'ellipse'):
+        r = _num(e, 'r' if tag == 'circle' else 'rx')
+        if r:
+            p = (_num(e, 'cx') - r, _num(e, 'cy'))
+            return p, p
+    return None
+
+
+def stroke_ends(root, parse_tf, mat_mul):
+    """(first, last) pen-down points of the visible drawing in document order (the order it is plotted), or None."""
+    found = []
+
+    def walk(e, M, visible):
+        if not isinstance(e.tag, str) or _local(e) in DROP:
+            return
+        style = dict(p.split(':', 1) for p in (e.get('style') or '').replace(' ', '').split(';') if ':' in p)
+        if style.get('display', e.get('display')) == 'none':
+            return
+        v = style.get('visibility', e.get('visibility'))
+        if v not in (None, 'inherit'):
+            visible = v == 'visible'
+        M = mat_mul(M, parse_tf(e.get('transform')))
+        ends = _ends_of(e) if visible else None
+        if ends:
+            pts = [(M[0] * x + M[2] * y + M[4], M[1] * x + M[3] * y + M[5]) for x, y in ends]
+            if found:
+                found[1:] = [pts[1]]
+            else:
+                found.extend(pts)
+        for c in e:
+            walk(c, M, visible)
+
+    walk(root, [1, 0, 0, 1, 0, 0], True)
+    return tuple(found) if found else None

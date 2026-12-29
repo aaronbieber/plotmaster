@@ -629,7 +629,7 @@ def info_for(name):
     rx, ry = reach()
     pw, ph = paper_size(eff['layout'])
     base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
-            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'layout': eff['layout'],
+            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'shift': list(reg_offset()), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
     if not eff['ready']:
@@ -667,6 +667,19 @@ def info_for(name):
         out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
                     'bounds': b, 'ok': ok, 'why': why})
     return dict(base, page_w=w, page_h=h, kind=kind, layers=out)
+
+
+def ends_for(name, key):
+    """Where the first stroke starts and the last one ends, in preview mm. The start mark is not counted."""
+    root = job_root(name, key) if key else all_layers_root(name)
+    s = page_info(root)[2]
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
+    found = layout.stroke_ends(root, parse_tf, mat_mul)
+    if not found:
+        return {}
+    a, b = [[round((x - minx) * s, 2), round((y - miny) * s, 2)] for x, y in found]
+    return {'start': a, 'end': b}
 
 
 def all_layers_root(name):
@@ -1680,6 +1693,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, settings_view())
             elif u.path == '/api/estimate':
                 self.send(200, est_request(q.get('file')))
+            elif u.path == '/api/ends':
+                self.send(200, ends_for(q.get('file'), q.get('layer')))
             elif u.path == '/api/preview':
                 root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
                 self.send(200, etree.tostring(preview_frame(root)), 'image/svg+xml')

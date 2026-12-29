@@ -330,6 +330,7 @@ try:
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 104, 'paper_h': 200})
     J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 10, 'y': 0})
     l1 = J('/api/layers?file=c.svg')[1]['layers'][0]
+    check('the page gets the offset to shift the marks by', J('/api/layers?file=c.svg')[1]['shift'] == [10.0, 0.0])
     check('the paper is checked where the ink lands, not where the carriage goes', l1['ok'] and l1['bounds'][2] > 104, l1)
     J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0})
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
@@ -346,6 +347,11 @@ try:
     write(DRAW + '/p.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="280mm" viewBox="10 10 200 280"><path d="M 20 20 L 50 60" style="stroke:#000"/></svg>')
     i = J('/api/layers?file=p.svg')[1]
     check('bounds are from the page corner', [round(v) for v in i['layers'][0]['bounds']] == [10, 10, 40, 50], i['layers'][0])
+    e = J('/api/ends?file=p.svg&layer=all')[1]
+    check('start and end of the strokes', e == {'start': [10, 10], 'end': [40, 50]}, e)
+    write(DRAW + '/e.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><g transform="translate(5,0)"><path d="m10 10 h10 v10 a1 1 0 012 2 m5 5"/><circle cx="50" cy="50" r="5"/></g><path style="display:none" d="M0 0L1 1"/></svg>')
+    e = J('/api/ends?file=e.svg&layer=all')[1]
+    check('relative paths, transforms, circles; hidden skipped', e == {'start': [15, 10], 'end': [50, 50]}, e)
     J('/api/home', {}); idle(); J('/api/plot', {'file': 'p.svg', 'layer': 'all'}); idle()
     check('portrait drawing is plotted on the landscape bed', 'width="430mm" height="297mm" viewBox="10 10 430 297"' in open(DATA + '/jobs/job.svg').read())
     check('the loaded paper applies to every drawing', J('/api/layers?file=t.svg')[1]['limits'] == {'x': 105, 'y': 148})

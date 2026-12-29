@@ -176,6 +176,11 @@ the preview shows them (the engine would otherwise turn or clip them).
 edges. Like the paper it is one setting for the plotter; the default is 0. (The X and Y margins under **Settings,
 Machine** are different: they are what the head cannot reach at the far ends.)
 
+The preview draws the pen swap and start marks shifted by the pen offset, where they will be inked.
+
+**Show start/end**, above the preview, puts a green dot where the first stroke starts and a smaller red dot where the
+last one ends, so both show when they are the same point. The start mark is not counted.
+
 ## Start mark
 
 Some pens dry at the tip while you swap or adjust them, so the first lines come out blank. In the **Start mark** panel
@@ -304,6 +309,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `GET /api/estimate?file=` | Per layer: `status` (`queued`, `calculating`, `done`, `error`), `seconds`, lengths, lifts |
 | `POST /api/layout` `{file, rows, cols, copies, margin, gap, rotate, optimize}` or `{file, reset: true}` | Save a drawing's layout |
 | `POST /api/settings/vpype` `{vpype_path?, pipeline?}` | Try vpype |
+| `GET /api/ends?file=&layer=` | Where the first stroke starts and the last one ends, in preview mm (no `layer`: the whole drawing) |
 | `GET /api/preview?file=&layer=` | The layer as it will plot (shifted, with the mark) as SVG |
 | `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |

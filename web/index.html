@@ -228,7 +228,7 @@
   </div>
 
   <div>
-    <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label></div></div>
+    <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label><label><input type="checkbox" id="pvends"> show start/end</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
       <p class="note">The preview is everything the pen can reach (<span id="reach">…</span> mm). Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked. Dashed gray: the drawing's page (one box per copy when tiling).</p>
@@ -545,6 +545,16 @@ $('l_opt').onchange = () => { if (!$('l_tiling').checked) applyLayout(); else up
 for (const k of ['cols', 'rows', 'copies', 'margin', 'gap', 'rotate']) $('l_' + k).addEventListener('input', () => updatePlot());
 $('l_reset').onclick = () => { if (curFile) postLayout({reset: true}); };
 $('pvall').onchange = () => showPreview();
+$('pvends').onchange = () => showPreview();
+let ends = null, endsAsk = 0;      // first and last pen-down points of what the preview shows
+async function loadEnds() {
+  const ask = ++endsAsk;
+  ends = null;
+  if (!$('pvends').checked) return;
+  const {j} = await api('/api/ends?file=' + encodeURIComponent(info.file) + ($('pvall').checked ? '' : '&layer=' + encodeURIComponent(layer)));
+  if (ask !== endsAsk) return;      // the view changed while this was on its way
+  ends = j; drawOv();
+}
 function showPreview() {
   if (!info || layer === null) return;
   const all = $('pvall').checked;
@@ -552,7 +562,7 @@ function showPreview() {
   $('ov').setAttribute('viewBox', '0 0 ' + info.area.x + ' ' + info.area.y);
   $('stage').style.aspectRatio = info.area.x + ' / ' + info.area.y;
   $('reach').textContent = info.area.x + ' × ' + info.area.y;
-  drawOv();
+  loadEnds(); drawOv();
   $('pvinfo').textContent = '— ' + info.file + (all ? ', all layers' : info.kind === 'none' ? '' : ', layer ' + layer);
 }
 
@@ -638,10 +648,13 @@ function drawOv() {
   let h = guide(0, 0, lx, ly, '#c01c28', red);
   const pages = info.tiled ? info.tiles : [[info.layout.margin, info.layout.margin, info.page_w, info.page_h]];
   for (const [x, y, w, t] of pages) h += guide(x, y, w, t, x + w > lx || y + t > ly ? '#c01c28' : '#999', 0.3);
+  const [ox, oy] = info.shift;      // marks are inked where the carriage goes: their spot plus the pen offset
   const m = info.mark;
-  if (m && placing !== 'swap') h += '<path transform="translate(' + m.x + ' ' + m.y + ')" d="M-5 0H5M0 -5V5" stroke="#000" stroke-width="0.6" fill="none"/>';
+  if (m && placing !== 'swap') h += '<path transform="translate(' + (m.x + ox) + ' ' + (m.y + oy) + ')" d="M-5 0H5M0 -5V5" stroke="#000" stroke-width="0.6" fill="none"/>';
   const sm = info.start;
-  if (sm && placing !== 'start') h += '<path transform="translate(' + sm.x + ' ' + sm.y + ')" d="' + spiral(info.spiral) + '" stroke="#000" stroke-width="0.5" fill="none"/>';
+  if (sm && placing !== 'start') h += '<path transform="translate(' + (sm.x + ox) + ' ' + (sm.y + oy) + ')" d="' + spiral(info.spiral) + '" stroke="#000" stroke-width="0.5" fill="none"/>';
+  const dot = (q, r, color) => '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="' + r + '" fill="' + color + '"/>';
+  if (ends && ends.start) h += dot(ends.start, 1.8, '#1a7f37') + dot(ends.end, 1.2, '#c01c28');   // red is smaller: both show if they coincide
   const half = placing === 'start' ? info.spiral.size / 2 : 5;
   if (placing && mpos) {      // the drag handle: a green ring around a "move" icon
     const green = '#1a7f37', line = 'fill="none" stroke="' + green + '" stroke-width="2" vector-effect="non-scaling-stroke"';
@@ -656,14 +669,16 @@ function drawOv() {
   g.onpointermove = e => {
     if (!dragging) return;
     const p = toMm(e);
-    mpos = {x: Math.round(Math.min(W - half, Math.max(half, p.x)) * 10) / 10, y: Math.round(Math.min(H - half, Math.max(half, p.y)) * 10) / 10};
+    // the handle and its stored spot (handle minus offset) must both stay within reach
+    const fit = (v, o, far) => Math.round(Math.min(far - half + Math.min(o, 0), Math.max(half + Math.max(o, 0), v)) * 10) / 10;
+    mpos = {x: fit(p.x, ox, W), y: fit(p.y, oy, H)};
     g.setAttribute('transform', 'translate(' + mpos.x + ' ' + mpos.y + ')');
   };
   g.onpointerup = () => { dragging = false; saveMark(); };
 }
 async function refreshInfo() { wantLayer = String(layer); await loadLayers(); }
 async function saveMark() {
-  const {j} = await api(placing === 'start' ? '/api/reg/start' : '/api/reg/mark', {x: mpos.x, y: mpos.y});
+  const {j} = await api(placing === 'start' ? '/api/reg/start' : '/api/reg/mark', {x: Math.round((mpos.x - info.shift[0]) * 10) / 10, y: Math.round((mpos.y - info.shift[1]) * 10) / 10});
   if (!j.ok) { alert(j.message || j.error); return; }
   await refreshInfo();
 }
@@ -675,7 +690,7 @@ $('rplace').onclick = async () => {
 async function togglePlacing(which, at) {
   if (placing === which) { placing = false; drawOv(); updateReg(); return; }
   placing = which;
-  mpos = at ? {x: at.x, y: at.y} : {x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)};
+  mpos = at ? {x: at.x + info.shift[0], y: at.y + info.shift[1]} : {x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)};
   await saveMark();   // drops the mark at once; dragging moves it
 }
 function spiral(s) {     // the same curve the server plots, around 0,0
