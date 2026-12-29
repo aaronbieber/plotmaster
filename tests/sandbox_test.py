@@ -8,7 +8,7 @@ fake webhook receiver, and checks: layers and limits, registration marks and off
 the test mark, plotting with a shifted layer, progress and time estimates, and every notification event.
 Not covered: real motion, the engine itself, and the page in a browser.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import json, os, shutil, site, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -80,7 +80,8 @@ recv = HTTPServer(('127.0.0.1', rport), Recv)
 threading.Thread(target=recv.serve_forever, daemon=True).start()
 env = dict(os.environ, PLOTMASTER_PORT=str(sport), PLOTMASTER_ENGINE=ENG, PLOTMASTER_DRAWINGS=DRAW,
            PLOTMASTER_CONFIG_DIR=DATA, PLOTMASTER_STATE_DIR=DATA, PLOTMASTER_CACHE_DIR=DATA,
-           PLOTMASTER_TOOLS=TOOLS, PLOTMASTER_TTY=T + '/no-tty', PLOTMASTER_URL='http://plotter.example/')
+           PLOTMASTER_TOOLS=TOOLS, PLOTMASTER_TTY=T + '/no-tty', PLOTMASTER_URL='http://plotter.example/',
+           HOME=T, PYTHONUSERBASE=site.USER_BASE)
 srv = subprocess.Popen([sys.executable, ROOT + '/server/server.py'], env=env, cwd=T)
 fails = []
 
@@ -389,6 +390,7 @@ src=$3; for a in "$@"; do dst=$a; done; cp "$src" "$dst"
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     i = J('/api/layers?file=c.svg')[1]
     check('reset restores the drawing, not the pen offset', i['page_w'] == 100 and i['offset'] == [0.0, 0.0], i)
+    check('the page names the drawings folder, with ~ for home', b'saving them to <code>~/drawings</code>' in call('/')[1])
 finally:
     srv.terminate(); recv.shutdown(); shutil.rmtree(T, ignore_errors=True)
 print('\n%d check(s) failed' % len(fails) if fails else '\nall checks passed')

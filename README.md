@@ -81,8 +81,8 @@ After an upgrade press **Home** again. Add `--purge` to `uninstall.sh` to delete
 ### Share the drawings folder with Windows (optional)
 `deploy/smb-drawings.conf` is a ready `[drawings]` share. Append it to `/etc/samba/smb.conf`, change the user and path,
 then `sudo apt install samba`, `sudo smbpasswd -a <user>` and `sudo systemctl restart smbd`. Windows 11 blocks guest
-shares, so a password is needed. The drawings are then at `\\<host>\drawings`. Set `PLOTMASTER_DRAWINGS_HINT` to that path
-so the page shows it.
+shares, so a password is needed. The drawings are then at `\\<host>\drawings`. The page itself names the folder
+on the plotter machine (for example `~/drawings`); how you reach it from your computer is up to you.
 
 ### Without the installer
 ```sh
@@ -142,7 +142,6 @@ kills the plot in progress).
 | `PLOTMASTER_TTY` | `/dev/ttyACM0` | Serial device, used to spot a USB reset or loss. The engine finds the board by itself. |
 | `PLOTMASTER_SETTINGS` | your copy in the config folder, else `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the cache folder. |
 | `PLOTMASTER_ORIGIN_SETTINGS` | the same, `idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
-| `PLOTMASTER_DRAWINGS_HINT` | the drawings path | Shown on the page as where to save files (e.g. `\\plotter\drawings`). |
 | `PLOTMASTER_URL` | empty | The page's address; sent as `link` in notifications so a tap opens it. |
 | `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
 | `PLOTMASTER_SEC_PER_M_DOWN`, `PLOTMASTER_SEC_PER_LIFT`, `PLOTMASTER_REF_SPEED_PENDOWN` | `31.0`, `0.58`, `2000` | Time-estimate model, see [How it works](#time-estimates). The first was fitted with `speed_pendown` at the third value; the estimate scales it when the speed changes. The pen-up speed is read from the settings, so `PLOTMASTER_UP_MM_PER_MIN` is gone. |

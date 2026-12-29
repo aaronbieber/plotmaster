@@ -7,6 +7,7 @@ Stdlib HTTP server; geometry via lxml + svgelements. Settings come from PLOTMAST
 (see the README). LAN only, no login: anyone who can reach the page can move the plotter.
 """
 import hashlib
+import html
 import shlex
 import shutil
 import copy
@@ -37,6 +38,12 @@ except Exception:  # path bounds are then skipped
 
 def _env(name, default):
     return os.environ.get(name, default)
+
+
+def home_relative(path):
+    """The path with the service user's home folder written as ~, for showing on the page."""
+    home = os.path.expanduser('~').rstrip('/')
+    return '~' + path[len(home):] if home and (path == home or path.startswith(home + '/')) else path
 
 
 def _dir(name, xdg, fallback):
@@ -1769,7 +1776,7 @@ class H(BaseHTTPRequestHandler):
 
 
 PAGE = (open(os.path.join(ROOT, 'web', 'index.html'), encoding='utf-8').read()
-        .replace('%%DRAWINGS_HINT%%', _env('PLOTMASTER_DRAWINGS_HINT', DRAW)))
+        .replace('%%DRAWINGS%%', html.escape(home_relative(DRAW))))
 LOGO = open(os.path.join(ROOT, 'web', 'plotmaster.svg'), encoding='utf-8').read()
 
 if __name__ == '__main__':
