@@ -121,7 +121,7 @@ MAX_SHIFT = 50.0                        # mm: largest pen offset accepted
 SVGNS = '{http://www.w3.org/2000/svg}'
 CFG_FILE = os.path.join(CONFIG, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
 NOTIFY_LOG = os.path.join(STATE, 'notify.log')
-PAGE_URL = _env('PLOTMASTER_URL', '')    # link sent with notifications (the address you open the page at)
+PAGE_URL = _env('PLOTMASTER_URL', '')    # older installs: used until a page address is saved in Settings
 MILESTONES = (0.25, 0.5, 0.75)
 LAYOUT_FILE = os.path.join(STATE, 'layouts.json')   # tiling and vpype choice, per drawing
 PREP = os.path.join(CACHE, 'prepared')              # tiled and optimized copies (a cache)
@@ -765,6 +765,8 @@ def cfg_load():
     d = read_json(CFG_FILE)
     if isinstance(d, dict):
         CFG['url'] = d.get('url') or ''
+        if isinstance(d.get('page_url'), str):
+            CFG['page_url'] = d['page_url']
         CFG['events'].update({k: bool(v) for k, v in (d.get('events') or {}).items() if k in CFG['events']})
         CFG['prep'] = d.get('prep') or {}
         CFG['paper'] = d.get('paper') or {}
@@ -785,6 +787,11 @@ def cfg_save():
     os.replace(tmp, CFG_FILE)
 
 
+def page_url():
+    """The link sent with notifications: the one saved in Settings (even if emptied), else PLOTMASTER_URL."""
+    return CFG.get('page_url', PAGE_URL)
+
+
 def mask_url(u):
     """scheme://host/path with the last path segment (the webhook id) hidden except its last 4 characters."""
     try:
@@ -799,8 +806,9 @@ def mask_url(u):
 
 def note_send(event, title, message, extra, url):
     body = {'event': event, 'title': title, 'message': message, 'source': 'plotmaster'}
-    if PAGE_URL:
-        body['link'] = PAGE_URL
+    link = page_url()
+    if link:
+        body['link'] = link
     body.update(extra)
     try:
         req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'}, method='POST')
@@ -902,12 +910,14 @@ def shown_offset():
 
 def settings_view():
     base = machine_base()
+    exe = vpype_path()                # asking vpype its version can take seconds, so never inside the lock
+    version = vpype_version(exe)
     with lock:
         return {'url_set': bool(CFG['url']), 'url_masked': mask_url(CFG['url']) if CFG['url'] else '',
-                'events': dict(CFG['events']),
+                'events': dict(CFG['events']), 'page_url': page_url(),
                 'swap': {k: bool((CFG.get('swap') or {}).get(k)) for k in ('invert_x', 'invert_y')}, 'last': dict(NOTE_LAST) or None,
                 'plotter': dict(plotter(), models=[[k, m['name']] for k, m in MODELS.items()], reach=list(reach())),
-                'prep': dict(prep_cfg(), found=vpype_path(), version=vpype_version(vpype_path())),
+                'prep': dict(prep_cfg(), found=exe, version=version),
                 'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
                             for k in MACHINE}}
 
@@ -924,6 +934,12 @@ def settings_post(data):
             if pu.scheme not in ('http', 'https') or not pu.netloc:
                 return False, 'The webhook address must start with http:// or https://'
             CFG['url'] = u
+        if 'page_url' in data:
+            u = str(data['page_url'] or '').strip()
+            pu = urlparse(u)
+            if u and (pu.scheme not in ('http', 'https') or not pu.netloc):
+                return False, 'The page address must start with http:// or https://'
+            CFG['page_url'] = u
         for k, v in (data.get('events') or {}).items():
             if k in CFG['events']:
                 CFG['events'][k] = bool(v)
@@ -1786,6 +1802,7 @@ if __name__ == '__main__':
     machine_apply()
     os.environ['PLOTMASTER_ENGINE_SETTINGS'] = SETTINGS     # what regmove.py reads
     layouts_load()
+    threading.Thread(target=lambda: vpype_version(vpype_path()), daemon=True).start()   # so Settings opens at once
     threading.Thread(target=prep_worker, daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
     threading.Thread(target=est_worker, daemon=True).start()

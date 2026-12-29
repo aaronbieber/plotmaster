@@ -142,7 +142,6 @@ kills the plot in progress).
 | `PLOTMASTER_TTY` | `/dev/ttyACM0` | Serial device, used to spot a USB reset or loss. The engine finds the board by itself. |
 | `PLOTMASTER_SETTINGS` | your copy in the config folder, else `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the cache folder. |
 | `PLOTMASTER_ORIGIN_SETTINGS` | the same, `idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
-| `PLOTMASTER_URL` | empty | The page's address; sent as `link` in notifications so a tap opens it. |
 | `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
 | `PLOTMASTER_SEC_PER_M_DOWN`, `PLOTMASTER_SEC_PER_LIFT`, `PLOTMASTER_REF_SPEED_PENDOWN` | `31.0`, `0.58`, `2000` | Time-estimate model, see [How it works](#time-estimates). The first was fitted with `speed_pendown` at the third value; the estimate scales it when the speed changes. The pen-up speed is read from the settings, so `PLOTMASTER_UP_MM_PER_MIN` is gone. |
 
@@ -274,12 +273,15 @@ receives it; it posts JSON.
 | `milestone` | off | A plot reaches 25, 50 and 75 %. |
 | `test` | always | The **Send test** button. |
 
-Body (JSON): `event`, `title`, `message`, `source` (`plotmaster`), `link` (if `PLOTMASTER_URL` is set), plus `file`,
+Body (JSON): `event`, `title`, `message`, `source` (`plotmaster`), `link` (the **Page address** from Settings, if set), plus `file`,
 `layer`, `plot_seconds`, `estimate_seconds`, `percent` where they apply. Sends run in a thread with a 5 s
 timeout and never delay a plot; the last result shows in Settings and each send is logged to `notify.log` (without the
 address).
 
-The address is stored in `settings.json` in the config folder, mode 600, and the API only returns it masked (the last four
+**Page address** in the same place is the address you open Plotmaster at, so a tapped notification can open it. (The older
+`PLOTMASTER_URL` variable is still used until you save one.)
+
+The webhook address is stored in `settings.json` in the config folder, mode 600, and the API only returns it masked (the last four
 characters of the id). It is a credential: anyone with the page can replace it but not read it.
 
 **Home Assistant.** Create a webhook automation (a random id), then paste `http://<ha>:8123/api/webhook/<id>` into
@@ -355,7 +357,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `POST /api/reg/mark` `{x, y}` or `{remove: true}` | Place or remove the mark |
 | `POST /api/reg/start` `{x, y}`, `{turns, size}` or `{remove: true}` | Place, shape or remove the start mark |
 | `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/draw` `{file, layer, x, y}` | Save the pen offset; move to the mark; draw the mark (the last two save the offset first) |
-| `POST /api/settings` `{url?, clear_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
+| `POST /api/settings` `{url?, clear_url?, page_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
 | `POST /api/settings/test` | Send a test message |
 
 ## Files and data

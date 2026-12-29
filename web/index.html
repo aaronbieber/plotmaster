@@ -94,6 +94,7 @@
   nav .gear { font-size:20px; cursor:pointer; color:#444; padding:4px 8px; user-select:none; }
   #setov { display:none; position:fixed; inset:0; background:#0007; z-index:10; align-items:flex-start; justify-content:center; padding-top:70px; }
   #setov .panel { width:480px; max-width:94vw; margin:0; }
+  #set_load { padding:28px 16px; text-align:center; color:var(--mut); }
   #setov .body { max-height:calc(100vh - 150px); overflow:auto; padding:0 0 14px; }
   #setov .sec h3 { margin:0; padding:9px 16px; font-size:15px; font-weight:700; color:var(--acc); background:#eef4fb; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
   #setov .sec:first-child h3 { border-top:0; }
@@ -106,7 +107,7 @@
   #setov .mrow input, #setov .mrow select { width:90px; box-sizing:border-box; }
   #setov label.chk { display:flex; gap:8px; align-items:flex-start; margin:7px 0; cursor:pointer; }
   #setov label.chk small { display:block; color:var(--mut); }
-  #wh_url { width:100%; padding:6px 8px; border:1px solid #ccc; border-radius:3px; font:inherit; }
+  #wh_url, #pg_url { width:100%; padding:6px 8px; border:1px solid #ccc; border-radius:3px; font:inherit; }
   .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12.5px; font-weight:600; color:#fff; background:#888; }
   .pill.ok { background:var(--ok); } .pill.bad { background:var(--bad); } .pill.busy { background:var(--warn); color:#222; }
 </style>
@@ -121,6 +122,9 @@
   <div class="panel">
     <h2><span class="ic">&#9881;</span> Settings <span class="tools"><span id="setclose" title="Close">&#10005;</span></span></h2>
     <div class="body">
+      <div id="set_load" role="status"><div id="set_wait"><span class="spin"></span>Loading settings…</div>
+        <div id="set_fail" style="display:none"><p id="set_why"></p><button id="set_retry">Try again</button></div></div>
+      <div id="set_body" style="display:none">
       <section class="sec">
         <h3>Machine</h3>
         <div class="in">
@@ -170,6 +174,11 @@
           <input id="wh_url" type="text" placeholder="Paste a new address to replace the saved one" autocomplete="off" spellcheck="false">
           <div class="btns"><button id="wh_save">Save address</button><button id="wh_test">Send test</button><button id="wh_clear">Remove</button></div>
           <div class="note" id="wh_res"></div>
+          <div class="sub" style="margin-top:16px"><label for="pg_url">Page address</label></div>
+          <div class="note" style="margin:2px 0 6px">Sent with each notification, so a tap can open this page. Leave empty to send no link.</div>
+          <input id="pg_url" type="text" autocomplete="off" spellcheck="false">
+          <div class="btns"><button id="pg_save">Save page address</button></div>
+          <div class="note" id="pg_res"></div>
           <div class="sub" style="margin-top:16px">Send a notification when</div>
           <label class="chk"><input type="checkbox" data-ev="complete"><span>A layer or plot is complete<small>Names the drawing, the layer and the plot time.</small></span></label>
           <label class="chk"><input type="checkbox" data-ev="failed"><span>A plot fails or stalls<small>The plotter stops answering, the USB connection resets, or the engine errors.</small></span></label>
@@ -178,6 +187,7 @@
           <p class="note">The address is stored on the plotter and is never shown in full. Anyone on your network can open this page, so treat the address like a password.</p>
         </div>
       </section>
+      </div>
     </div>
   </div>
 </div>
@@ -593,14 +603,32 @@ function showMachine(m) {
     $('mh_' + k).textContent = 'File: ' + f.base + (f.value !== f.base ? ' (changed)' : '') + ' · allowed ' + f.min + ' to ' + f.max;
   });
 }
+function settingsState(why) {      // '' = loading, null = loaded, otherwise the reason it failed
+  $('set_body').style.display = why === null ? '' : 'none';
+  $('set_load').style.display = why === null ? 'none' : '';
+  $('set_wait').style.display = why === '' ? '' : 'none';
+  $('set_fail').style.display = why ? '' : 'none';
+  $('set_why').textContent = why || '';
+}
+let setAsk = 0;
 async function loadSettings() {
-  const {j} = await api('/api/settings');
+  const ask = ++setAsk;
+  let r;
+  try { r = await api('/api/settings'); } catch(e) { r = null; }
+  if (ask !== setAsk) return;      // a newer request is on its way
+  if (!r || !r.ok || !r.j.machine) {
+    settingsState(r ? (r.j.message || r.j.error || 'Plotmaster could not read its settings.') : 'Plotmaster did not answer. Check that the plotter computer is on and reachable.');
+    return;
+  }
+  const j = r.j;
   showPlotter(j.plotter); showMachine(j.machine); showPrep(j.prep);
   $('sw_x').checked = j.swap.invert_x; $('sw_y').checked = j.swap.invert_y; $('sw_res').textContent = '';
   $('wh_cur').textContent = j.url_set ? 'Saved: ' + j.url_masked : 'No address saved yet.';
   document.querySelectorAll('#setov [data-ev]').forEach(c => { c.checked = !!j.events[c.dataset.ev]; });
   $('wh_res').textContent = j.last ? 'Last message (' + j.last.event + '): ' + (j.last.ok ? 'sent, ' : 'FAILED, ') + j.last.detail + ' at ' + new Date(j.last.t * 1000).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'}).toLowerCase() : '';
   $('wh_test').disabled = $('wh_clear').disabled = !j.url_set;
+  $('pg_url').value = j.page_url; $('pg_url').placeholder = location.origin + '/'; $('pg_res').textContent = '';
+  settingsState(null);
 }
 function showPlotter(p) {
   if (!$('p_model').options.length) for (const [id, name] of p.models) $('p_model').add(new Option(name, id));
@@ -624,7 +652,8 @@ $('vp_save').onclick = async () => {
   showPrep(j.prep); $('vp_res').textContent = 'Saved.'; layFor = null; loadLayers();
 };
 $('vp_test').onclick = async () => { $('vp_res').textContent = 'Testing…'; const {j} = await api('/api/settings/vpype', {vpype_path: $('vp_path').value, pipeline: $('vp_pipe').value}); $('vp_res').textContent = j.message || j.error || ''; };
-$('gear').onclick = () => { $('setov').style.display = 'flex'; loadSettings(); };
+$('gear').onclick = () => { $('setov').style.display = 'flex'; settingsState(''); loadSettings(); };
+$('set_retry').onclick = () => { settingsState(''); loadSettings(); };
 $('setclose').onclick = () => { $('setov').style.display = 'none'; };
 $('setov').onclick = e => { if (e.target === $('setov')) $('setov').style.display = 'none'; };
 async function saveMachine(body) {
@@ -636,6 +665,12 @@ async function saveMachine(body) {
 }
 $('m_save').onclick = () => { const m = {}; MFIELDS.forEach(([k]) => { m[k] = $('m_' + k).value; }); saveMachine({machine: m, plotter: {model: $('p_model').value, margin_x: $('p_margin_x').value, margin_y: $('p_margin_y').value}}); };
 $('m_reset').onclick = () => { if (confirm('Go back to the speeds and pen lift in the engine settings file? The model and margins stay.')) saveMachine({machine_reset: true}); };
+$('pg_save').onclick = async () => {
+  $('pg_res').textContent = 'Saving…';
+  const {ok, j} = await api('/api/settings', {page_url: $('pg_url').value});
+  if (ok) $('pg_url').value = j.page_url;
+  $('pg_res').textContent = ok ? 'Saved.' : j.message || j.error || 'Not saved';
+};
 $('wh_save').onclick = async () => {
   const u = $('wh_url').value.trim(); if (!u) return;
   const {ok, j} = await api('/api/settings', {url: u});
