@@ -1,0 +1,6 @@
+# Changelog
+
+## Unreleased
+First public version: web page and service for home, plot, pause, resume and cancel; layers; tiling; optional vpype;
+pen swap alignment; start mark; time estimates; webhook notifications.
+Machine settings are locked, with the reason shown, while the plotter is busy or paused.

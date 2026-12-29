@@ -78,7 +78,8 @@ def free_port():
 rport, sport = free_port(), free_port()
 recv = HTTPServer(('127.0.0.1', rport), Recv)
 threading.Thread(target=recv.serve_forever, daemon=True).start()
-env = dict(os.environ, PLOTMASTER_PORT=str(sport), PLOTMASTER_ENGINE=ENG, PLOTMASTER_DRAWINGS=DRAW, PLOTMASTER_DATA=DATA,
+env = dict(os.environ, PLOTMASTER_PORT=str(sport), PLOTMASTER_ENGINE=ENG, PLOTMASTER_DRAWINGS=DRAW,
+           PLOTMASTER_CONFIG_DIR=DATA, PLOTMASTER_STATE_DIR=DATA, PLOTMASTER_CACHE_DIR=DATA,
            PLOTMASTER_TOOLS=TOOLS, PLOTMASTER_TTY=T + '/no-tty', PLOTMASTER_URL='http://plotter.example/')
 srv = subprocess.Popen([sys.executable, ROOT + '/server/server.py'], env=env, cwd=T)
 fails = []

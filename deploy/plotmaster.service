@@ -5,8 +5,9 @@ Wants=network-online.target
 
 [Service]
 User=@USER@
-WorkingDirectory=@DATA@
-EnvironmentFile=-/etc/default/plotmaster
+WorkingDirectory=@HOME@
+Environment=PLOTMASTER_CONFIG_DIR=@CONFIG@ PLOTMASTER_ENGINE=@ENGINE@
+EnvironmentFile=-@CONFIG@/plotmaster.env
 ExecStart=@ENGINE@/venv/bin/python @ROOT@/server/server.py
 # lets a normal user listen on port 80; not needed if PLOTMASTER_PORT is 1024 or higher
 AmbientCapabilities=CAP_NET_BIND_SERVICE

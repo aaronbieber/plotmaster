@@ -39,20 +39,37 @@ def _env(name, default):
     return os.environ.get(name, default)
 
 
+def _dir(name, xdg, fallback):
+    """One of Plotmaster's folders: PLOTMASTER_<name>_DIR, else the XDG base folder plus 'plotmaster'."""
+    base = os.environ.get(xdg) or os.path.expanduser(fallback)
+    return os.path.expanduser(os.environ.get('PLOTMASTER_%s_DIR' % name) or os.path.join(base, 'plotmaster'))
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                                   # the Plotmaster folder
-ENGINE = os.path.expanduser(_env('PLOTMASTER_ENGINE', '~/idraw'))      # holds venv/ with idrawcli (the maker's engine)
+CONFIG = _dir('CONFIG', 'XDG_CONFIG_HOME', '~/.config')       # what you set: settings files
+STATE = _dir('STATE', 'XDG_STATE_HOME', '~/.local/state')     # what Plotmaster remembers: jobs, marks, layouts, logs
+CACHE = _dir('CACHE', 'XDG_CACHE_HOME', '~/.cache')           # safe to delete: estimates, prepared sheets, generated files
+SHARE = _dir('DATA', 'XDG_DATA_HOME', '~/.local/share')
+ENGINE = os.path.expanduser(_env('PLOTMASTER_ENGINE', SHARE))  # holds venv/ with idrawcli (the maker's engine)
 BASE = ENGINE
 DRAW = os.path.expanduser(_env('PLOTMASTER_DRAWINGS', '~/drawings'))   # the folder the SVGs are dropped in
-WEB = os.path.expanduser(_env('PLOTMASTER_DATA', '~/.plotmaster'))     # jobs, caches, settings, logs
-JOBS = os.path.join(WEB, 'jobs')
+JOBS = os.path.join(STATE, 'jobs')
 PY = ENGINE + '/venv/bin/python'
 CLI = ENGINE + '/venv/bin/idrawcli'
-# The engine reads generated copies in the data folder: the base file below plus the machine values saved in Settings.
-BASE_SETTINGS = os.path.expanduser(_env('PLOTMASTER_SETTINGS', os.path.join(ROOT, 'config', 'idrawcli-settings.py')))
-BASE_ORIGIN_SETTINGS = os.path.expanduser(_env('PLOTMASTER_ORIGIN_SETTINGS', os.path.join(ROOT, 'config', 'idrawcli-origin-settings.py')))
-SETTINGS = os.path.join(WEB, 'engine-settings.py')
-ORIGIN_SETTINGS = os.path.join(WEB, 'engine-origin-settings.py')
+
+
+def _base_file(name, filename):
+    """An engine settings file: the variable if set, else your copy in the config folder, else the shipped default."""
+    mine = os.path.join(CONFIG, filename)
+    return os.path.expanduser(_env(name, mine if os.path.exists(mine) else os.path.join(ROOT, 'config', filename)))
+
+
+# The engine reads generated copies in the cache folder: the base file plus the machine values saved in Settings.
+BASE_SETTINGS = _base_file('PLOTMASTER_SETTINGS', 'idrawcli-settings.py')
+BASE_ORIGIN_SETTINGS = _base_file('PLOTMASTER_ORIGIN_SETTINGS', 'idrawcli-origin-settings.py')
+SETTINGS = os.path.join(CACHE, 'engine-settings.py')
+ORIGIN_SETTINGS = os.path.join(CACHE, 'engine-origin-settings.py')
 PORT = int(_env('PLOTMASTER_PORT', _env('PLOTTER_PORT', '80')))
 # The models the iDraw Inkscape extension offers. travel: the engine's figure (mm). param: the engine setting that
 # holds the Y travel. trim: how much short of it the engine's own homing move stops (A4 only).
@@ -69,7 +86,8 @@ os.environ['PLOTMASTER_SETTINGS'] = SETTINGS      # the helper scripts read it t
 NS_I = 'http://www.inkscape.org/namespaces/inkscape'
 LAB = '{%s}label' % NS_I
 GM = '{%s}groupmode' % NS_I
-os.makedirs(JOBS, exist_ok=True)
+for _d in (CONFIG, CACHE, JOBS):
+    os.makedirs(_d, exist_ok=True)
 TOOLS = os.path.expanduser(_env('PLOTMASTER_TOOLS', os.path.join(ROOT, 'tools')))   # tests point this at stand-ins
 PLOTRUN = TOOLS + '/plotrun.py'          # runs idrawcli and counts the X/Y moves it sends (progress)
 PROG = os.path.join(JOBS, 'progress.json')
@@ -77,13 +95,13 @@ PROG_TOTAL = os.path.join(JOBS, 'progress_total.json')
 STALL_S = 20                            # no moves sent for this long during a plot: warn
 TTY = _env('PLOTMASTER_TTY', '/dev/ttyACM0')
 ESTIMATE = TOOLS + '/estimate.py'
-EST_FILE = os.path.join(WEB, 'estimates.json')
+EST_FILE = os.path.join(CACHE, 'estimates.json')
 # time model fitted to two real runs (2026-12-21): pen-down length, pen-up length, pen lifts
 SEC_PER_M_DOWN = float(_env('PLOTMASTER_SEC_PER_M_DOWN', '31.0'))   # fitted on one machine; see the README
 SEC_PER_LIFT = float(_env('PLOTMASTER_SEC_PER_LIFT', '0.58'))
 REF_SPEED_DOWN = float(_env('PLOTMASTER_REF_SPEED_PENDOWN', '2000'))   # speed_pendown the 31.0 s/m was fitted at; other speeds scale it
 REGMOVE = TOOLS + '/regmove.py'          # pen-up move from the tracked head position to another, no homing
-REG_FILE = os.path.join(WEB, 'registration.json')
+REG_FILE = os.path.join(STATE, 'registration.json')
 MARK_ARM = 5.0                          # mm each way: the registration mark is a 10 mm cross
 HOVER = 2.0                             # mm above the pen-down height that the pen waits at over the mark
 MARK_KEY = '#mark'                      # where the plotter's one mark is kept in registration.json
@@ -94,12 +112,12 @@ SPIRAL_KEY = '#spiral'                    # its turns and size (kept when the ma
 SPIRAL = {'turns': 5, 'size': 10.0}       # defaults; size is the diameter in mm
 MAX_SHIFT = 50.0                        # mm: largest pen offset accepted
 SVGNS = '{http://www.w3.org/2000/svg}'
-CFG_FILE = os.path.join(WEB, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
-NOTIFY_LOG = os.path.join(WEB, 'notify.log')
+CFG_FILE = os.path.join(CONFIG, 'settings.json')    # webhook URL (a credential: mode 600) and which events to send
+NOTIFY_LOG = os.path.join(STATE, 'notify.log')
 PAGE_URL = _env('PLOTMASTER_URL', '')    # link sent with notifications (the address you open the page at)
 MILESTONES = (0.25, 0.5, 0.75)
-LAYOUT_FILE = os.path.join(WEB, 'layouts.json')   # tiling and vpype choice, per drawing
-PREP = os.path.join(WEB, 'prepared')              # tiled and optimized copies (a cache)
+LAYOUT_FILE = os.path.join(STATE, 'layouts.json')   # tiling and vpype choice, per drawing
+PREP = os.path.join(CACHE, 'prepared')              # tiled and optimized copies (a cache)
 PIPELINE = 'linemerge linesimplify reloop linesort'
 _IN = 25.4
 PAPERS = [  # id, name, short side mm, long side mm
@@ -323,7 +341,7 @@ def vpype_path():
     p = os.path.expanduser(prep_cfg()['vpype_path'])
     if p:
         return p if os.path.isfile(p) and os.access(p, os.X_OK) else ''
-    for c in ('~/vpype/venv/bin/vpype', ENGINE + '/venv/bin/vpype'):
+    for c in (SHARE + '/vpype/bin/vpype', ENGINE + '/venv/bin/vpype'):
         if os.access(os.path.expanduser(c), os.X_OK):
             return os.path.expanduser(c)
     return shutil.which('vpype') or ''
@@ -728,7 +746,7 @@ def machine_apply():
         over[model()['param']] = round((model()['y'] - p['margin_y']) / 25.4, 4)   # the engine wants inches; homing uses it
     extra = '\n# --- saved in Plotmaster Settings (overrides the lines above) ---\n' + ''.join(
         '%s = %s\n' % (k, _num(v)) for k, v in over.items())
-    os.makedirs(WEB, exist_ok=True)
+    os.makedirs(CACHE, exist_ok=True)
     for src, dst in ((BASE_SETTINGS, SETTINGS), (BASE_ORIGIN_SETTINGS, ORIGIN_SETTINGS)):
         tmp = dst + '.tmp'
         with open(tmp, 'w') as f:
@@ -1193,7 +1211,7 @@ def done_msg(name, key):
     secs = int(state.get('ran', 0))
     t = ('%d:%02d:%02d' % (secs // 3600, secs % 3600 // 60, secs % 60)) if secs >= 3600 else '%d:%02d' % (secs // 60, secs % 60)
     try:
-        with open(os.path.join(WEB, 'plots.log'), 'a') as f:
+        with open(os.path.join(STATE, 'plots.log'), 'a') as f:
             f.write('%s\t%s\t%s\t%d s\test %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), name, key, secs,
                                                     ('%d s' % state['est']) if state.get('est') else '-'))
     except OSError:

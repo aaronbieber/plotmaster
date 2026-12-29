@@ -1,4 +1,5 @@
-# Your settings from the Mac's Inkscape preferences (read 2026-12-20); unset ones are the 2.1.7 defaults
+# Engine settings for an iDraw A3, used until you edit your own copy in ~/.config/plotmaster/.
+# Check the pen heights and speeds against your machine before plotting.
 model = 2            # A3
 accel = 50
 speed_pendown = 2000

@@ -1,0 +1,3 @@
+# Besides the maker's engine wheel, which is not on PyPI (see README).
+lxml
+svgelements

@@ -124,6 +124,8 @@
       <section class="sec">
         <h3>Machine</h3>
         <div class="in">
+          <div class="note warn" id="m_lock" role="status" style="display:none;margin:0 0 6px;font-weight:600"></div>
+          <fieldset id="m_fields" style="border:0;padding:0;margin:0;min-width:0">
           <div class="note" style="margin:0 0 6px">The plotter model, speeds, pen lift and margins, used by plots, moves and Home. Saved on the plotter and applied from the next action; they cannot change while something is running or paused. “File” is the value in the engine settings file.</div>
           <div class="mrow"><label for="p_model">Plotter model</label><select id="p_model"></select><small>Sets the page size the machine can travel. Check it before pressing Home.</small></div>
           <div id="mach"></div>
@@ -132,6 +134,7 @@
           <div class="note" id="p_reach"></div>
           <div class="btns"><button id="m_save">Save machine settings</button><button id="m_reset">Back to file values</button></div>
           <div class="note" id="m_res"></div>
+          </fieldset>
         </div>
       </section>
       <section class="sec" style="margin-top:14px">
@@ -312,6 +315,15 @@ const busyText = (el, text) => {      // rewritten only when the text changes, s
 };
 const setPill = (el, text, cls) => { el.textContent = text; el.className = 'pill ' + cls; };
 
+function lockMachine() {      // the server refuses these changes while busy or paused, so do not offer them
+  const why = st.paused ? 'A plot is paused. Machine settings unlock when it finishes or is cancelled.'
+    : st.busy ? (st.busy === 'plot' ? 'A plot is running.' : 'The plotter is busy.') + ' Machine settings are locked until it is done.' : '';
+  $('m_fields').disabled = !!why;
+  $('m_fields').style.opacity = why ? .5 : '';
+  $('m_lock').style.display = why ? '' : 'none';
+  if ($('m_lock').textContent !== why) $('m_lock').textContent = why;
+}
+
 async function poll() {
   try {
     const {j} = await api('/api/status'); st = j;
@@ -324,6 +336,7 @@ async function poll() {
     else if (j.paused) setPill($('hstate'), 'Paused', 'busy');
     else setPill($('hstate'), j.homed ? 'Homed' : 'Not homed', j.homed ? 'ok' : 'busy');
     $('home').disabled = locked(); $('penup').disabled = locked();
+    lockMachine();
     // state panel
     const word = j.alert ? 'Error' : j.paused ? 'Paused' : j.pausing ? 'Pausing' : j.busy === 'plot' ? 'Plotting' : j.busy === 'home' ? 'Homing' : j.busy === 'abort' ? 'Cancelling' : j.busy === 'move' ? 'Moving' : j.busy === 'draw' ? 'Drawing mark' : j.busy ? 'Working' : j.port ? 'Operational' : 'Offline';
     $('sstate').textContent = word;

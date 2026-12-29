@@ -29,40 +29,54 @@ Status: built for and tested on one machine (iDrawHome A3, Raspberry Pi 3 B, Deb
 family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
-[Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) · [Using it](#using-it) ·
+[Requirements](#requirements) · [Get the engine](#get-the-engine) · [Install](#install) · [The engine patches](#the-engine-patches) · [Configuration](#configuration) · [Using it](#using-it) ·
 [Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Pen swap](#pen-swap) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
-[Moving an existing install](#moving-an-existing-install-to-this-package)
+[License](#license)
 
 ## Requirements
 - A **DrawCore-based iDraw plotter** (iDrawHome A3 tested), connected by USB (`1a86:8040`, appears as `/dev/ttyACM0`).
 - Linux with **Python 3.9 or newer** (3.13 tested) and `python3-venv`. A Raspberry Pi 3 B is enough.
-- The maker's engine, **not included**: the `idraw_api-0.1.0.dev0-py3-none-any.whl` package ("iDraw API / command-line
-  tool", engine 2.2.11) from the iDraw downloads (linked from <https://idrawhome.com/pages/download>). It has its own
-  license; get it from the maker. Plotmaster needs two small fixes to it, applied automatically by `install.sh`
-  ([below](#what-the-engine-fixes-do)).
+- The maker's engine, **not included**: you download your own copy ([Get the engine](#get-the-engine)).
 - Python packages, installed by `install.sh`: `lxml`, `svgelements` (and the engine's own: `pyserial` and others).
 - A user in the `dialout` group (serial access). Optional: Samba, to drop files from Windows.
 
+## Get the engine
+Plotmaster does not ship the plotter maker's software. Download it from the maker before installing:
+1. Open <https://idrawpenplotter.com/pages/downloads>.
+2. In the software update log, find **"idrawcli & pyidraw Python API Release"** (v2.2.11) and follow **here**.
+3. Download `idraw_api_0.1.0.dev0_customer_online.zip` and copy it to the machine the plotter is plugged into. Keep it:
+   you need it again to reinstall.
+
+`install.sh` takes the zip as it is (or the `.whl` in its `dist/` folder). Version 0.1.0.dev0 is the only one tested.
+Its own notices say the core engine is GPL-2.0-or-later (derived from AxiDraw) and the command-line shell and DrawCore
+serial files are MIT; read the license files in the zip.
+
 ## Install
 ```sh
-git clone <this repo> ~/plotmaster        # or copy the folder
+git clone https://github.com/aaronbieber/plotmaster.git ~/plotmaster
 cd ~/plotmaster
-./install.sh --wheel /path/to/idraw_api-0.1.0.dev0-py3-none-any.whl --service
+./install.sh --engine /path/to/idraw_api_0.1.0.dev0_customer_online.zip --service
 ```
-`install.sh` does the following (read it first; it is short):
-1. creates the engine environment `~/idraw/venv` and installs the wheel, `lxml` and `svgelements` into it;
-2. applies the two engine fixes (`tools/patch_engine.py`, safe to repeat; originals kept as `*.orig`);
-3. creates the drawings folder (`~/drawings`) and the data folder (`~/.plotmaster`);
-4. with `--service`: installs `/etc/systemd/system/plotmaster.service`, creates `/etc/default/plotmaster` (settings) and
-   starts it. Without `--service` it prints a command to try the server by hand.
+Run it as the user Plotmaster should run as (not root). `install.sh` does the following (read it first; it is short):
+1. creates the engine environment `~/.local/share/plotmaster/venv` and installs the engine and `requirements.txt` into it;
+2. applies the two engine fixes ([The engine patches](#the-engine-patches));
+3. creates the drawings folder (`~/drawings`) and your config files in `~/.config/plotmaster/` (existing ones are kept);
+4. with `--service`: installs `/etc/systemd/system/plotmaster.service`, enables it at boot and starts it.
 
 Then, by hand:
 1. **Serial access:** `sudo usermod -aG dialout $USER`, then log in again.
-2. **Check your pen settings** in `config/idrawcli-settings.py` (speeds, pen heights; see [Configuration](#configuration)).
+2. **Check your pen settings** in `~/.config/plotmaster/idrawcli-settings.py` (speeds, pen heights; see [Configuration](#configuration)).
 3. **Open the page** at `http://<host>/` (port 80 by default). Press **Home** with the pen head free to move to the
    top-left corner.
 4. **Drop a drawing** in `~/drawings` (see Samba, next) and refresh the list.
+
+### Upgrade and uninstall
+```sh
+cd ~/plotmaster && git pull && ./install.sh --service   # restarts the service; refuses while a plot is running or paused
+./uninstall.sh                                          # removes the service and engine; keeps your files
+```
+After an upgrade press **Home** again. Add `--purge` to `uninstall.sh` to delete your settings and history too.
 
 ### Share the drawings folder with Windows (optional)
 `deploy/smb-drawings.conf` is a ready `[drawings]` share. Append it to `/etc/samba/smb.conf`, change the user and path,
@@ -72,10 +86,10 @@ so the page shows it.
 
 ### Without the installer
 ```sh
-python3 -m venv ~/idraw/venv
-~/idraw/venv/bin/pip install /path/to/idraw_api-0.1.0.dev0-py3-none-any.whl lxml svgelements
-~/idraw/venv/bin/python tools/patch_engine.py
-PLOTMASTER_PORT=8080 ~/idraw/venv/bin/python server/server.py
+python3 -m venv ~/.local/share/plotmaster/venv
+~/.local/share/plotmaster/venv/bin/pip install /path/to/unzipped/dist/idraw_api-0.1.0.dev0-py3-none-any.whl -r requirements.txt
+~/.local/share/plotmaster/venv/bin/python tools/patch_engine.py
+PLOTMASTER_PORT=8080 ~/.local/share/plotmaster/venv/bin/python server/server.py
 ```
 Run the server with the **engine's Python** (the venv), so it finds `lxml` and `svgelements`.
 
@@ -84,20 +98,50 @@ The plotter's USB board plus the Pi is a marginal load for weak supplies. If the
 (`vcgencmd get_throttled`), use a good 5 V supply and a short, thick cable. A power dip during a plot can reset the board
 and Plotmaster will report it, but it cannot prevent it.
 
+## The engine patches
+Plotmaster changes **two lines in your installed copy of the maker's engine**. `install.sh` does this with
+`tools/patch_engine.py`. Without them, connecting can fail and commands can be silently lost.
+
+**The main problem, simply:** the engine can quit before it has finished passing on its instructions, so the plotter
+never gets them. The patch makes it send one instruction, wait for "got it", then send the next.
+
+| File (in `idrawinternal/drawcore_plotink/`) | Change | Why |
+|---|---|---|
+| `drawcore_serial.py` | Do not start the background send queue | The engine queues lines for a background thread. Manual commands (Home, raise pen) exit without waiting for it, so queued lines are discarded. Seen on a real plotter (Home did nothing) and reproduced with a simulated board: 4 of 5 lines arrived unpatched, 5 of 5 patched. |
+| `bt_connect.py` | `PROBE_READ_TIMEOUT` 5.0 to 1.5 seconds | Opening the port resets the board, which misses the first version request. The engine waited 5 s before asking again, and the connection failed (DrawCore firmware 2.09). |
+
+Turning the queue off also affects plots, which had no fault: they are sent one line at a time.
+
+**How it is applied.** The script finds each line by pattern. It changes both files or neither, saves the maker's
+version as `*.orig`, and reads the result back. If the code does not match (a different engine version, say) it prints
+what it expected and what it found, `install.sh` stops, and the service is not installed or restarted.
+
+**If something goes wrong**
+```sh
+cd ~/plotmaster
+~/.local/share/plotmaster/venv/bin/python tools/patch_engine.py --check    # are the fixes in place?
+~/.local/share/plotmaster/venv/bin/python tools/patch_engine.py            # apply them
+journalctl -u plotmaster -n 100                                             # what the service saw
+```
+- **Home or Pen up does nothing, or "could not connect":** run the check above first.
+- **After installing a different engine**, by `install.sh` or by hand, run the check again.
+- **To undo**, rename each `*.orig` back over its file, in the folder the script prints.
+- The patterns are at the top of [`tools/patch_engine.py`](tools/patch_engine.py).
+
 ## Configuration
-All settings are environment variables. With the service, put them in `/etc/default/plotmaster` (one `NAME=value` per
+All settings are environment variables. With the service, put them in `~/.config/plotmaster/plotmaster.env` (one `NAME=value` per
 line; see `deploy/plotmaster.env.example`) and `sudo systemctl restart plotmaster` **when no plot is running** (a restart
 kills the plot in progress).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PLOTMASTER_PORT` | `80` | HTTP port. Ports below 1024 need the unit's `CAP_NET_BIND_SERVICE` (already in it). |
-| `PLOTMASTER_ENGINE` | `~/idraw` | Folder holding `venv/` with `idrawcli`. |
+| `PLOTMASTER_ENGINE` | `~/.local/share/plotmaster` | Folder holding `venv/` with `idrawcli`. |
 | `PLOTMASTER_DRAWINGS` | `~/drawings` | Folder scanned for `*.svg` (newest first). |
-| `PLOTMASTER_DATA` | `~/.plotmaster` | Jobs, caches, settings, logs (see [Files](#files-and-data)). |
+| `PLOTMASTER_CONFIG_DIR`, `_STATE_DIR`, `_CACHE_DIR`, `_DATA_DIR` | XDG folders | Override where files are kept (see [Files](#files-and-data)). |
 | `PLOTMASTER_TTY` | `/dev/ttyACM0` | Serial device, used to spot a USB reset or loss. The engine finds the board by itself. |
-| `PLOTMASTER_SETTINGS` | `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the data folder. |
-| `PLOTMASTER_ORIGIN_SETTINGS` | `config/idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
+| `PLOTMASTER_SETTINGS` | your copy in the config folder, else `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the cache folder. |
+| `PLOTMASTER_ORIGIN_SETTINGS` | the same, `idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
 | `PLOTMASTER_DRAWINGS_HINT` | the drawings path | Shown on the page as where to save files (e.g. `\\plotter\drawings`). |
 | `PLOTMASTER_URL` | empty | The page's address; sent as `link` in notifications so a tap opens it. |
 | `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
@@ -110,27 +154,22 @@ it before pressing Home. Travel (mm): A4 300 x 210 (the engine homes 5 mm short)
 the top-left corner, has none. Reach = travel minus margins. On the author's A3 the margins are 22 (the pen holder meets
 the frame past x = 408) and 2 (Home stops 2 mm short of 297). Only that A3 has been tried.
 
-**Engine settings** (`config/idrawcli-settings.py`, plain `name = value` lines read by the engine): `model` (2 = A3),
+**Engine settings** (`~/.config/plotmaster/idrawcli-settings.py`, plain `name = value` lines read by the engine): `model` (2 = A3),
 `accel`, `speed_pendown`, `speed_penup`, `pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`,
-`pen_delay_down`, `pen_delay_up`, `reordering` (0 keeps drawing order), `port_config`. The shipped file holds the
-author's values (pen down at 2000 mm/min, pen up at 8000, Z 0.5 up and 5.0 down). 
+`pen_delay_down`, `pen_delay_up`, `reordering` (0 keeps drawing order), `port_config`. The shipped file holds values
+for an A3 (pen down at 2000 mm/min, pen up at 8000, Z 0.5 up and 5.0 down). 
 
 **Changing them from the page.** **Settings** (gear) lists nine of these values: `speed_pendown`, `speed_penup`, `accel`,
 `pen_pos_up`, `pen_pos_down`, `pen_rate_raise`, `pen_rate_lower`, `pen_delay_down`, `pen_delay_up`, each with the value in
-the file beside it. **Save machine settings** keeps what differs from the file in `settings.json` (data folder), writes
-`engine-settings.py` and `engine-origin-settings.py` there (your base file plus one override line per changed value) and
+the file beside it. **Save machine settings** keeps what differs from the file in `settings.json` (config folder), writes
+`engine-settings.py` and `engine-origin-settings.py` in the cache folder (your base file plus one override line per changed value) and
 uses them from the next plot, move or Home; saved values survive restarts. **Back to file values** drops the overrides.
-Changes are refused while a plot or move is running or paused, since a resume must use the settings it started with.
+While a plot or move is running or paused, the section is locked with a note saying why (and the server refuses
+changes), since a resume must use the settings it started with.
 The accepted ranges (for example speeds 50 to 20000, positions 0 to 100) are sanity checks chosen for Plotmaster, not the
 engine's limits, and the engine's units for the pen positions, rates and delays are not documented here. Change pen
 heights in small steps with the head clear of the paper. The other values in the file (`model`, `reordering`,
 `port_config`, `y_travel_V3A3`) are edited in the file.
-
-### What the engine fixes do
-Applied by `tools/patch_engine.py`; without them the engine fails on a real board.
-1. `bt_connect.py`: `PROBE_READ_TIMEOUT` 5.0 to 1.5. Opening the serial port resets the board, which misses the first
-   version request; the engine then waits its full 5 s before resending and the connection fails.
-2. `drawcore_serial.py`: no background send queue. With it the process can exit before queued lines are sent.
 
 ## Using it
 1. **Home** (Connection panel) moves the head to the top-left corner. Do this after power-up and after any abort or
@@ -159,10 +198,10 @@ SVG is never changed. Art outside every layer of a layered drawing would be plot
 With no gap, neighboring borders are drawn twice. The mark and pen offset belong to the plotter, not
 to a drawing or layout.
 
-**vpype** is found at `~/vpype/venv/bin/vpype`, in the engine environment or on `PATH` (`install.sh --vpype` installs
+**vpype** is found at `~/.local/share/plotmaster/vpype`, in the engine environment or on `PATH` (`install.sh --vpype` installs
 it). **Settings, Drawing preparation** holds the path override, the commands (default
 `linemerge linesimplify reloop linesort`), the on/off default, the tiling defaults and a test button. It runs only while
-the plotter is idle, and Plot, Move and Test wait for it. Prepared sheets are cached in `prepared/` in the data folder.
+the plotter is idle, and Plot, Move and Test wait for it. Prepared sheets are cached in `prepared/` in the cache folder.
 
 ## Paper and the preview
 The **Layout** panel's **Paper** list (US and ISO sizes, 12 x 12 in, or Custom; landscape or portrait) says what is
@@ -241,7 +280,7 @@ Body (JSON): `event`, `title`, `message`, `source` (`plotmaster`), `link` (if `P
 timeout and never delay a plot; the last result shows in Settings and each send is logged to `notify.log` (without the
 address).
 
-The address is stored in `settings.json` in the data folder, mode 600, and the API only returns it masked (the last four
+The address is stored in `settings.json` in the config folder, mode 600, and the API only returns it masked (the last four
 characters of the id). It is a credential: anyone with the page can replace it but not read it.
 
 **Home Assistant.** Create a webhook automation (a random id), then paste `http://<ha>:8123/api/webhook/<id>` into
@@ -324,14 +363,20 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 Source (this folder): `server/server.py`, `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
 `regmove.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
 
-Data folder (`PLOTMASTER_DATA`): `jobs/` (the current `job.svg`, progress files), `layouts.json` (tiling per drawing), `prepared/` (tiled and optimized copies), `estimates.json` (cached
-estimates), `registration.json` (the mark and the pen offset), `settings.json` (webhook and saved machine values, mode 600), `engine-settings.py` and `engine-origin-settings.py` (generated for the engine; do not edit),
-`plots.log` (one line per finished plot: time, file, layer, seconds, estimate), `notify.log`.
+Your files follow the XDG folders:
+
+| Folder | Holds | If deleted |
+|---|---|---|
+| `~/.config/plotmaster/` | `plotmaster.env`, the two engine settings files, `settings.json` (webhook and values saved on the page, mode 600) | settings are lost |
+| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (marks and pen offset), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
+| `~/.cache/plotmaster/` | `estimates.json`, `prepared/` (tiled and optimized copies), generated `engine-*.py` | rebuilt as needed |
+| `~/.local/share/plotmaster/` | the engine environment (and vpype) | run `install.sh --engine` again |
 
 Drawings stay where they are; Plotmaster never writes to the drawings folder.
 
 ## Tests
-`python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). It starts the
+`python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). `python3 tests/patch_test.py` tests the
+engine patch script against stand-in files. It starts the
 real server against stand-in engine and vpype scripts and a fake webhook receiver and checks: limits and shifted
 bounds, the mark and pen offset, moves from the tracked position, drawing the mark and hovering, plotting with an offset
 first, estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
@@ -369,19 +414,9 @@ full, but treat it as a password.
   Firefox.
 - The cause of one mid-plot stop (a CLI preview run during a plot; a power dip is the unproven alternative).
 
-## Moving an existing install to this package
-If you ran the earlier loose scripts (`~/plotter-web/server.py`, `~/idraw/plotrun.py`...): keep the engine environment and
-point the new service at the old data, in `/etc/default/plotmaster`:
-```
-PLOTMASTER_ENGINE=/home/<user>/idraw
-PLOTMASTER_DATA=/home/<user>/plotter-web
-PLOTMASTER_DRAWINGS=/home/<user>/drawings
-PLOTMASTER_SETTINGS=/home/<user>/idraw/2026-12-20-idrawcli-settings.py
-PLOTMASTER_ORIGIN_SETTINGS=/home/<user>/idraw/2026-12-20-idrawcli-origin-settings.py
-```
-Stop and disable the old `plotter-web` service first (when no plot is running), install the unit from `deploy/`, and
-start `plotmaster`. `plots.log` was in the engine folder before; copy it to the data folder to keep the history.
-
 ## Credits
 Engine: the iDraw / DrawCore command-line tool and API by the plotter's maker (not included). Plotmaster is an
 independent front end; it is not affiliated with the maker.
+
+## License
+[MIT](LICENSE). The maker's engine is not part of this project and has its own licenses (see [Get the engine](#get-the-engine)). See also [CONTRIBUTING](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
