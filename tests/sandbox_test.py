@@ -359,6 +359,12 @@ try:
     check('portrait paper', i['limits'] == {'x': 105, 'y': 148} and i['layers'][0]['ok'], i['limits'])
     pv = call('/api/preview?file=c.svg&layer=1')[1].decode()
     check('preview frames the whole reach', 'width="408mm"' in pv and 'height="295mm"' in pv and 'viewBox="0 0 816 590"' in pv, pv[:300])
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'superb', 'orient': 'portrait'})
+    i = J('/api/layers?file=c.svg')[1]
+    pv = call('/api/preview?file=c.svg')[1].decode()
+    check('a sheet longer than the reach stretches the preview', i['frame'] == {'x': 408, 'y': 19 * 25.4} and i['limits'] == {'x': 13 * 25.4, 'y': 295}
+          and 'width="408mm"' in pv and 'height="482.6mm"' in pv, (i['frame'], i['limits'], pv[:300]))
+    J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
     write(DRAW + '/p.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="280mm" viewBox="10 10 200 280"><path d="M 20 20 L 50 60" style="stroke:#000"/></svg>')
     i = J('/api/layers?file=p.svg')[1]
     check('bounds are from the page corner', [round(v) for v in i['layers'][0]['bounds']] == [10, 10, 40, 50], i['layers'][0])

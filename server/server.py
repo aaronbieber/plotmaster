@@ -129,7 +129,8 @@ PIPELINE = 'linemerge linesimplify reloop linesort'
 _IN = 25.4
 PAPERS = [  # id, name, short side mm, long side mm
     ('letter', 'US Letter (8.5 x 11 in)', 8.5 * _IN, 11 * _IN), ('legal', 'US Legal (8.5 x 14 in)', 8.5 * _IN, 14 * _IN),
-    ('tabloid', 'US Tabloid (11 x 17 in)', 11 * _IN, 17 * _IN), ('halfletter', 'US Half Letter (5.5 x 8.5 in)', 5.5 * _IN, 8.5 * _IN),
+    ('tabloid', 'US Tabloid (11 x 17 in)', 11 * _IN, 17 * _IN), ('superb', 'Super B (13 x 19 in)', 13 * _IN, 19 * _IN),
+    ('halfletter', 'US Half Letter (5.5 x 8.5 in)', 5.5 * _IN, 8.5 * _IN),
     ('archa', 'US Arch A (9 x 12 in)', 9 * _IN, 12 * _IN), ('archb', 'US Arch B (12 x 18 in)', 12 * _IN, 18 * _IN),
     ('a2', 'A2 (420 x 594 mm)', 420, 594), ('a3', 'A3 (297 x 420 mm)', 297, 420), ('a4', 'A4 (210 x 297 mm)', 210, 297),
     ('a5', 'A5 (148 x 210 mm)', 148, 210), ('a6', 'A6 (105 x 148 mm)', 105, 148), ('b4', 'B4 (250 x 353 mm)', 250, 353),
@@ -444,14 +445,21 @@ def on_bed(root):
     return root
 
 
-def preview_frame(root):
-    """Show exactly the plottable area, whatever the size of the art or the paper."""
+def frame_of(name):
+    """(x, y) mm the preview shows: on each axis the longer of the pen's reach and the paper."""
+    w, h = paper_size(layout_of(name))
+    rx, ry = reach()
+    return max(rx, w), max(ry, h)
+
+
+def preview_frame(root, name):
+    """Show the pen's reach and the whole sheet, whatever the size of the art."""
     _, _, s = page_info(root)
     minx, miny = [float(v) for v in root.get('viewBox').split()][:2]
-    rx, ry = reach()
-    root.set('width', '%gmm' % rx)
-    root.set('height', '%gmm' % ry)
-    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, rx / s, ry / s))
+    fx, fy = frame_of(name)
+    root.set('width', '%gmm' % fx)
+    root.set('height', '%gmm' % fy)
+    root.set('viewBox', '%.8g %.8g %.8g %.8g' % (minx, miny, fx / s, fy / s))
     return root
 
 
@@ -653,7 +661,9 @@ def info_for(name):
     lx, ly = limits_of(name)
     rx, ry = reach()
     pw, ph = paper_size(eff['layout'])
+    fx, fy = frame_of(name)
     base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
+            'frame': {'x': fx, 'y': fy},
             'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'shift': list(reg_offset()), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
@@ -1738,7 +1748,7 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, ends_for(q.get('file'), q.get('layer')))
             elif u.path == '/api/preview':
                 root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
-                self.send(200, etree.tostring(preview_frame(root)), 'image/svg+xml')
+                self.send(200, etree.tostring(preview_frame(root, q.get('file'))), 'image/svg+xml')
             else:
                 self.send(404, {'error': 'not found'})
         except NotReady as e:
