@@ -15,3 +15,4 @@ Time estimates are learned from real plots and the time left adjusts to the plot
 Drawings are moved in from the home edges when loaded, to leave room for pen offsets. The text under the preview is now a
 legend, which tells the machine's limit (dashed red) from what is off the paper (striped).
 Settings shows a loading indicator, or what went wrong, instead of a half-filled form.
+Multi-pen marks have a small square around them: each pen draws its half of it first, to get the ink flowing.

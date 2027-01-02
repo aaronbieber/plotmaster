@@ -1455,19 +1455,21 @@ def carriage(spot, offset):
     """Where the carriage goes for a mark at `spot` with this offset; ValueError if the pen cannot."""
     (cx, cy), (rx, ry) = spot, reach()
     x, y = cx + offset[0], cy + offset[1]
-    if not (swap.ARM <= x <= rx - swap.ARM and swap.ARM <= y <= ry - swap.ARM):
+    if not (swap.FRAME <= x <= rx - swap.FRAME and swap.FRAME <= y <= ry - swap.FRAME):
         raise ValueError('That mark is past the reach of the pen: move the gauge further in.')
     return x, y
 
 
 def add_old_half(root, x, y):
-    """Draw the top and left arms of a mark, centered on carriage position (x, y), before the layer."""
+    """Draw a mark's top and left halves (square, then arms), centered on carriage position (x, y), before the layer."""
     s = page_info(root)[2]
     vb = root.get('viewBox')
     minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
-    pts = [(x, y - swap.ARM), (x, y), (x - swap.ARM, y)]
+    a, f = swap.ARM, swap.FRAME
+    lines = [[(x + f, y - f), (x - f, y - f), (x - f, y + f)],      # the priming stroke comes first
+             [(x, y - a), (x, y), (x - a, y)]]
     path = etree.Element(SVGNS + 'path')
-    path.set('d', 'M ' + ' L '.join('%.5f %.5f' % (minx + px / s, miny + py / s) for px, py in pts))
+    path.set('d', ' '.join('M ' + ' L '.join('%.5f %.5f' % (minx + px / s, miny + py / s) for px, py in pts) for pts in lines))
     path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))
     root.insert(0, path)
 
@@ -1518,8 +1520,9 @@ def swap_view(name):
                 'pens': [{'name': p['name'], 't': p.get('t'),
                           'offset': [p['offset'][0] * sx or 0.0, p['offset'][1] * sy or 0.0] if p['offset'] else None}
                          for p in d['pens']],
-                'marks': [{'x': m['x'], 'y': m['y'], 'other': m['other']} for m in d['marks'] if m['inked']],
-                'ready': len(swap.ready_marks(d)), 'room': len(swap.free_spots(d)), 'arm': swap.ARM, 'max': swap.MAX_PENS,
+                'marks': [{'x': m['x'], 'y': m['y'], 'other': m['other'],
+                           'framed': bool(m.get('frame'))} for m in d['marks'] if m['inked']],
+                'ready': len(swap.ready_marks(d)), 'room': len(swap.free_spots(d)), 'arm': swap.ARM, 'frame': swap.FRAME, 'max': swap.MAX_PENS,
                 'layers': d['layers'], 'suggest': sug, 'order': d['order'], 'has_prev': bool(d['prev']),
                 'new_sheet': bool(d['prev']) and not d['steps'], 'pending': d['pending'], 'undo': bool(d['undo']),
                 'swap': {k: ses[k] for k in ('pen', 'out', 'hovering', 'new')} if ses else None,
@@ -1584,7 +1587,7 @@ def draw_mark(d, then):
         swap.add_mark(d, free[0], True)
         then()
         swap_save()
-    return swap_run('halves old %g %.3f %.3f' % (swap.ARM, x, y), 'Drawing a mark…', done)
+    return swap_run('halves old %g %g %.3f %.3f' % (swap.ARM, swap.FRAME, x, y), 'Drawing a mark…', done)
 
 
 def finish_swap(d):
@@ -1626,7 +1629,7 @@ def wizard_step(name, d, action, data):
             m['other'] = [0.0, 0.0]
             then()
             swap_save()
-        return swap_run('halves new %g %.3f %.3f' % (swap.ARM, x, y), 'Drawing the other half…', done)
+        return swap_run('halves new %g %g %.3f %.3f' % (swap.ARM, swap.FRAME, x, y), 'Drawing the other half…', done)
 
     if action == 'enter':
         if flow not in swap.SWAPPING and flow != 'plotting':

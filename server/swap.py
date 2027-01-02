@@ -2,11 +2,12 @@
 steps, per drawing. Pure data handling; server.py owns the plotter.
 
 A mark is a half cross. The pen in the holder draws the top and left arms; after a swap the next pen draws the right
-and bottom ones. `seat` counts the times a pen has been clamped: a mark can only be completed against the seating
+and bottom ones. Each pen first draws its half of a square around the cross, to get the ink flowing. `seat` counts the times a pen has been clamped: a mark can only be completed against the seating
 that drew it.
 """
 CELL = 10.0          # mm: one mark per cell
 ARM = 4.0            # mm: each arm of a mark
+FRAME = 4.5          # mm: half the side of the priming square around a mark
 MAX_PENS = 3
 BOX = (20.0, 30.0)   # default gauge, width and height in mm
 
@@ -43,7 +44,7 @@ def free_spots(d):
 
 
 def add_mark(d, spot, inked):
-    d['marks'].append({'x': round(spot[0], 2), 'y': round(spot[1], 2), 'seat': d['seat'], 'inked': inked, 'other': None})
+    d['marks'].append({'x': round(spot[0], 2), 'y': round(spot[1], 2), 'seat': d['seat'], 'inked': inked, 'other': None, 'frame': FRAME})
     return len(d['marks']) - 1
 
 

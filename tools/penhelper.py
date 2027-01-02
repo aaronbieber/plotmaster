@@ -6,7 +6,8 @@
 One command per line; each is answered with `ok X Y` (where the head now is) or `error MESSAGE`:
   go X Y                     pen up, move
   hover X Y HEIGHT           wait HEIGHT mm above the pen-down height at X Y; repeat to nudge without lifting
-  halves old|new ARM X Y ... draw half crosses (old: top and left arms, new: right and bottom), end pen up
+  halves old|new ARM FRAME X Y ... draw half marks (old: top and left, new: right and bottom): half a square of
+                              side 2*FRAME to prime the pen, then the arms of the cross; end pen up
   quit                       raise the pen and leave (so does end of file, or SIGTERM)
 
 `ready` is printed once connected. Opening the port resets the board, which is why the connection is held: the
@@ -89,8 +90,14 @@ try:
                     hovering = True
             elif cmd == 'halves':
                 lift()
-                sign, arm = (-1 if args[0] == 'old' else 1), float(args[1])
-                for cx, cy in zip(map(float, args[2::2]), map(float, args[3::2])):
+                sign, arm, frame = (-1 if args[0] == 'old' else 1), float(args[1]), float(args[2])
+                for cx, cy in zip(map(float, args[3::2]), map(float, args[4::2])):
+                    side = sign * frame
+                    ad.moveto(cx - side, cy + side)
+                    ad.pendown()
+                    ad.lineto(cx + side, cy + side)
+                    ad.lineto(cx + side, cy - side)
+                    ad.penup()
                     for ex, ey in ((cx, cy + sign * arm), (cx + sign * arm, cy)):
                         ad.moveto(cx, cy)
                         ad.pendown()

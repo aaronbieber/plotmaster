@@ -249,8 +249,8 @@ now reads **Multi-pen plot**. The arrow only chooses; the button acts. The Statu
 
 1. **Place the calibration gauge**, the blue box on the preview: anywhere the pen reaches, on or off the paper.
 2. **Name the pen in the holder** (pick a saved one or type a new one; up to three per drawing).
-3. **Plot** a layer. Before the layer (and after the start mark) the pen draws the top and left arms of an 8 mm cross in
-   the gauge. This *mark* is drawn once each time a pen is clamped. You can also draw a spare while the pen is still in.
+3. **Plot** a layer. Before the layer (and after the start mark) the pen draws the top and left halves of a small square, to get
+   the ink flowing, and then the top and left arms of an 8 mm cross, in the gauge. This *mark* is drawn once each time a pen is clamped. You can also draw a spare while the pen is still in.
 4. **Swap pen**, change the pen and name it. The head hovers over the mark while you nudge it over the center.
 5. **Draw the other half**, or accept the position without drawing. If the halves are off, tap the way the new one
    missed; with a spare mark it draws again, without one the correction is taken unchecked. **Undo** restores the

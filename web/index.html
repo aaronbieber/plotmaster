@@ -927,7 +927,7 @@ function screen() {
       (wants ? note('<b>Last sheet, ' + layerName(sug.layer) + ' was plotted with ' + esc(sug.pen) + '.</b> ' + held + ' is in the holder.') +
         btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark with ' + held + ', then swap', 'primary', sw.ready ? busy : noDraw) : '') +
       btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, wants ? '' : 'primary', !!why) + note(why) +
-      (sw.ready ? note('A mark from ' + held + ' is already down.') : '<label class="chkline"><input type="checkbox" id="sw_mark"' + (mark ? ' checked' : '') + '> Draw a mark first</label>') +
+      (sw.ready ? note('A mark from ' + held + ' is already down.') : '<label class="chkline"><input type="checkbox" id="sw_mark"' + (mark ? ' checked' : '') + '> Draw registration mark</label>') +
       note(gaugeNote()) +
       (wants ? '' : btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw)) +
       (sw.flow === 'ready' && sw.undo ? links(link('undo', 'Undo this offset')) : '') +
@@ -986,10 +986,13 @@ async function startPlot(multi) {
 }
 function swapOverlay(k) {      // the gauge, and the lines really drawn in it, placed as the drawing is (shifted by the pen offset)
   if (!sw || swFor !== info.file || !sw.active || !sw.box) return '';
-  const b = sw.box, one = k ? 1 / k : 1, [ox, oy] = info.shift, a = sw.arm;
+  const b = sw.box, one = k ? 1 / k : 1, [ox, oy] = info.shift, a = sw.arm, f = sw.frame;
   const line = (x, y, dir) => '<path d="M' + x + ' ' + (y + dir * a) + 'V' + y + 'H' + (x + dir * a) + '" fill="none" stroke="' + INK + '" stroke-width="0.6"/>';
+  const square = (x, y, dir) => '<path d="M' + (x - dir * f) + ' ' + (y + dir * f) + 'H' + (x + dir * f) + 'V' + (y - dir * f) + '" fill="none" stroke="' + INK + '" stroke-width="0.6"/>';
   let h = '';
   for (const m of sw.marks) {
+    if (m.framed) h += square(m.x + ox, m.y + oy, -1);
+    if (m.framed && m.other) h += square(m.x + ox + m.other[0], m.y + oy + m.other[1], 1);
     h += line(m.x + ox, m.y + oy, -1);
     if (m.other) h += line(m.x + ox + m.other[0], m.y + oy + m.other[1], 1);
   }

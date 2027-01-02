@@ -429,16 +429,17 @@ try:
     J('/api/reg/start', {'x': 300, 'y': 250, 'turns': 3, 'size': 10})
     P()
     t = job()
-    half = 'M 305.00000 101.00000 L 305.00000 105.00000 L 301.00000 105.00000'
+    half = ('M 309.50000 100.50000 L 300.50000 100.50000 L 300.50000 109.50000 '
+            'M 305.00000 101.00000 L 305.00000 105.00000 L 301.00000 105.00000')
     check('the job is start mark, then gauge mark, then layer', half in t and t.index('M 30') < t.index(half) < t.index('id="l1"'), t[:600])
     v = V()
-    check('the plot leaves a mark and asks what next', v['flow'] == 'done' and v['ready'] == 1 and v['marks'] == [{'x': 305, 'y': 105, 'other': None}]
+    check('the plot leaves a mark and asks what next', v['flow'] == 'done' and v['ready'] == 1 and v['marks'] == [{'x': 305, 'y': 105, 'other': None, 'framed': True}]
           and v['layers'] == {'1': 'black'}, v)
     J('/api/reg/start', {'remove': True})
     S('another'); P()
     check('one mark per seating', half not in job() and len(V()['marks']) == 1, V())
     S('spare')
-    check('a spare is drawn by the held pen', 'CMD halves old 4 315.000 105.000' in calls() and V()['ready'] == 2, V())
+    check('a spare is drawn by the held pen', 'CMD halves old 4 4.5 315.000 105.000' in calls() and V()['ready'] == 2, V())
     S('swap')
     check('with a mark down, swap goes straight to the pen change', V()['flow'] == 'pull' and J('/api/plot', {'file': 't.svg', 'layer': '1'})[0] == 409, V())
     S('kept')
@@ -453,9 +454,9 @@ try:
     S('hover'); S('nudge', dx=1, dy=-0.25); S('nudge', dx=1, dy=0)
     check('nudges move over one connection', 'CMD hover 307.000 104.750 2' in calls() and calls().count('HELPER ') == n + 1, calls()[-300:])
     S('draw_new')
-    check('second half inked at the guess', 'CMD halves new 4 307.000 104.750' in calls() and V()['flow'] == 'judge', V())
+    check('second half inked at the guess', 'CMD halves new 4 4.5 307.000 104.750' in calls() and V()['flow'] == 'judge', V())
     S('correct', dx=0.5, dy=0)
-    check('a correction goes the other way, into the spare', 'CMD halves new 4 316.500 104.750' in calls(), calls()[-200:])
+    check('a correction goes the other way, into the spare', 'CMD halves new 4 4.5 316.500 104.750' in calls(), calls()[-200:])
     check('the preview shows the miss and the new try', [m['other'] for m in V()['marks']] == [[0.5, 0.0], [0.0, 0.0]], V()['marks'])
     S('accept'); time.sleep(0.5)
     v = V()
