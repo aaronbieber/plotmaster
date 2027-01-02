@@ -378,7 +378,7 @@ async function poll() {
     const showTimes = j.job && (j.busy === 'plot' || j.paused || pr);
     $('ptime').textContent = showTimes ? hms(j.plot_time) : '–';
     $('pleft').textContent = j.eta !== undefined && j.busy === 'plot' ? hms(j.eta) : '–';
-    $('pleftnote').textContent = j.eta !== undefined && j.busy === 'plot' ? (j.eta_basis === 'estimate' ? '(from the estimate)' : '(from the pace so far)') : '';
+    $('pleftnote').textContent = j.eta !== undefined && j.busy === 'plot' ? (j.eta_basis === 'pace' ? '(adjusted to this plot)' : '(estimate)') : '';
     $('pdone').textContent = pr ? (pr.sent_mm / 1000).toFixed(2) + ' m of ' + (pr.total_mm / 1000).toFixed(2) + ' m of head moves' : '–';
     $('navinfo').textContent = pct === null ? (j.msg || '') : 'Progress: ' + pct + '%' + (pr ? '   ·   ' + (pr.sent_mm / 1000).toFixed(2) + ' of ' + (pr.total_mm / 1000).toFixed(2) + ' m' : '') + (j.eta !== undefined && j.busy === 'plot' ? '   ·   left ' + hms(j.eta) + '   ·   done at ' + new Date(Date.now() + j.eta * 1000).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit', hour12:true}).toLowerCase() : '');
     const al = $('alert'); al.style.display = j.alert ? 'block' : 'none'; al.textContent = j.alert || '';

@@ -50,7 +50,6 @@ for line in sys.stdin:
     print('ok', x, y, flush=True)
 log('GONE')
 ''' % LOG)
-write(TOOLS + '/estimate.py', 'import json\nprint(json.dumps({"down_m": 1.0, "up_m": 0.5, "lifts": 10, "engine_s": 5}))\n')
 write(TOOLS + '/plotrun.py', '''import sys, json, os, time
 a = sys.argv[1:]
 fake = a[0] == '--fake'
@@ -58,12 +57,17 @@ f = a[1] if fake else a[0]
 open(%r, 'a').write('PLOTRUN %%s\\n' %% ' '.join(sys.argv[1:]))
 T = %r
 if fake:
-    json.dump({'done': 100.0, 'lines': 3, 'final': True, 'fake': True, 't': 0}, open(f, 'w')); sys.exit(0)
+    ns = {}
+    exec(open(a[a.index('-f') + 1]).read(), ns)
+    json.dump({'done': 100.0, 'lines': 3, 'final': True, 'fake': True, 't': 0, 'x': [100.0 * 2000 / ns['speed_pendown'], 10, 5, 50],
+               'first': 0, 'down_mm': 60.0, 'lifts': 10}, open(f, 'w')); sys.exit(0)
 if os.path.exists(T + '/fail'):
     print('Error: boom'); sys.exit(1)
 if os.path.exists(T + '/slow'):
     json.dump({'done': 30.0, 'lines': 1, 'final': False, 'fake': False, 't': 0}, open(f, 'w')); time.sleep(2)
-    json.dump({'done': 60.0, 'lines': 2, 'final': False, 'fake': False, 't': 0}, open(f, 'w')); time.sleep(60); sys.exit(0)
+    now = time.time()     # 60 mm done, having taken twice as long as the commands say
+    json.dump({'done': 60.0, 'lines': 2, 'final': False, 'fake': False, 't': now, 'first': now - 120, 'x': [50.0, 6, 4, 30]},
+              open(f, 'w')); time.sleep(60); sys.exit(0)
 if os.path.exists(T + '/trace'):
     open(f + '.trace', 'w').write(open(T + '/trace').read())
 json.dump({'done': 100.0, 'lines': 3, 'final': True, 'fake': False, 't': 0}, open(f, 'w'))
@@ -221,6 +225,7 @@ try:
     gen = open(DATA + '/engine-settings.py').read(); gen_o = open(DATA + '/engine-origin-settings.py').read()
     check('saved override reaches both engine files', c == 200 and 'speed_pendown = 1500' in gen and 'pen_pos_down = 6.5' in gen_o and 'y_travel_V3A3' in gen_o, (c, gen[-120:]))
     check('value equal to the file is not stored as an override', 'speed_penup' not in json.load(open(DATA + '/settings.json'))['machine'])
+    J('/api/estimate?file=t.svg'); time.sleep(2)
     est1 = J('/api/estimate?file=t.svg')[1]['1']['seconds']
     check('estimate grows when the pen-down speed drops', est1 > est0, (est0, est1))
     check('out-of-range value refused', J('/api/settings', {'machine': {'speed_pendown': 5}})[0] == 409)
@@ -281,7 +286,10 @@ try:
     J('/api/home', {}); idle(); got.clear()
     open(T + '/slow', 'w').close()
     J('/api/plot', {'file': 't.svg', 'layer': '1'})
-    time.sleep(32); ev = events()
+    time.sleep(3); live = J('/api/status')[1]
+    # a little over half the work done in about twice the model's time: 55 s of model work left, at about 1.5 times that
+    check('time left follows the pace of this plot', live['eta_basis'] == 'pace' and 70 <= live['eta'] <= 100, (live['eta'], live['eta_basis']))
+    time.sleep(29); ev = events()
     check('milestones and an unattended stall alert', ev.count('milestone') == 2 and ev.count('failed') == 1, ev)
     J('/api/abort', {}); idle(); os.remove(T + '/slow')
     check('cancel by the user sends nothing', events() == [])

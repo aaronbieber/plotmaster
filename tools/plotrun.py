@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Runs idrawcli and records how far the plot has got, as the summed length (mm) of the X/Y moves sent.
 
+It also adds up what those commands should take, for the time estimate (`x` in the progress file, cumulative):
+seconds of pen-down and pen-up travel (length / feed rate), seconds of pen lifting (height change / pen rate, plus
+dwells) and the number of moves. All of it is read from the commands, so it follows the machine and its settings.
+`first` is when the first X/Y move was sent.
+
   plotrun.py [--fake] PROGRESS_FILE [idrawcli args...]
 
 --fake replaces the serial port with a simulated board in this process only: nothing is sent to the
@@ -21,6 +26,10 @@ PROG, args = rest[0], rest[1:]
 done = [0.0, 0, 0.0]          # mm of X/Y moves, lines, last write time
 MOVE = re.compile(rb'G1G91X(-?[\d.]+)Y(-?[\d.]+)')
 PEN = re.compile(rb'G1G90 Z([\d.]+)(?:F([\d.]+))?')
+FEED = re.compile(rb'G1 ?F([\d.]+)')
+DWELL = re.compile(rb'G4 P([\d.]+)')
+x = [0.0, 0.0, 0.0, 0]        # s drawing, s travelling, s lifting, moves
+use = {'down_mm': 0.0, 'lifts': 0, 'feed': 0.0, 'z': None, 'first': None}
 pos = [float(v) for v in (os.environ.get('PLOTMASTER_START') or '0,0').split(',')]
 pen = {'down': False}
 heights = {'pen_pos_up': 60.0, 'pen_pos_down': 30.0}      # the engine's own defaults; the settings file overrides
@@ -37,7 +46,8 @@ TRACE = None if FAKE else open(PROG + '.trace', 'w', buffering=1)      # line by
 def save(final=False):
     tmp = PROG + '.tmp'
     with open(tmp, 'w') as f:
-        json.dump({'done': round(done[0], 2), 'pos': [round(v, 2) for v in pos], 'lines': done[1], 'final': final, 'fake': FAKE, 't': time.time()}, f)
+        json.dump({'done': round(done[0], 2), 'pos': [round(v, 2) for v in pos], 'lines': done[1], 'final': final, 'fake': FAKE, 't': time.time(),
+                   'x': [round(v, 3) for v in x], 'first': use['first'], 'down_mm': round(use['down_mm'], 1), 'lifts': use['lifts']}, f)
     os.replace(tmp, PROG)
 
 
@@ -45,8 +55,15 @@ def count(data):
     for c in data.split(b'\r'):
         m = MOVE.match(c)
         if m:
-            done[0] += math.hypot(float(m.group(1)), float(m.group(2)))
+            length = math.hypot(float(m.group(1)), float(m.group(2)))
+            done[0] += length
             done[1] += 1
+            x[3] += 1
+            if use['feed'] > 0:
+                x[0 if pen['down'] else 1] += length * 60 / use['feed']
+            if pen['down']:
+                use['down_mm'] += length
+            use['first'] = use['first'] or time.time()
             was = tuple(pos)
             pos[0] -= float(m.group(2))
             pos[1] -= float(m.group(1))
@@ -56,7 +73,18 @@ def count(data):
         if z:
             v = float(z.group(1))
             down = abs(v - heights['pen_pos_down']) < abs(v - heights['pen_pos_up'])
+            use['lifts'] += down and not pen['down']
             pen['down'] = down
+            rate = float(z.group(2) or 0)
+            if rate > 0:
+                x[2] += abs(v - (heights['pen_pos_up'] if use['z'] is None else use['z'])) * 60 / rate
+            use['z'] = v
+        f = FEED.match(c)
+        if f:
+            use['feed'] = float(f.group(1))
+        w = DWELL.match(c)
+        if w:
+            x[2] += float(w.group(1))
     if time.time() - done[2] > 0.5:
         done[2] = time.time()
         save()
@@ -88,6 +116,16 @@ if FAKE:
     def rl(self, *a):
         return q.pop(0) if q else b''
     R.open, R.write, R.readline = op, wr, rl
+    # the engine looks for a port before it opens one: offer a stand-in if no plotter is plugged in
+    import serial.tools.list_ports as ports
+    listed = ports.comports
+
+    def comports(*a, **k):
+        got = list(listed(*a, **k))
+        if not any(str(p[2]).startswith(('USB VID:PID=1A86:7523', 'USB VID:PID=1A86:8040')) for p in got):
+            got.append(('fake-drawcore', 'simulated board', 'USB VID:PID=1A86:8040'))
+        return got
+    ports.comports = comports
     R.timeout = property(lambda self: 1, lambda self, v: None)
     R.flush = lambda self: None
     R.in_waiting = property(lambda self: 0)

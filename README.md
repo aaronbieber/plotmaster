@@ -13,7 +13,7 @@ maker's, not reimplemented. Plotmaster adds the workflow around it:
   layers, or the whole drawing), a live SVG preview with the pen's reach drawn on it, and a block on anything that would
   leave the reachable area.
 - **Progress:** a bar by path length (real, counted from what is sent to the board), plot time, time left and a
-  "done at" clock, from a cached time estimate fitted to real plots.
+  "done at" clock. The estimate learns your machine from the plots you run, and the time left adjusts to the current plot.
 - **Tiling:** several copies of one drawing on a sheet, each layer gathered across all copies, so each pen is fitted once and
   the paper stays put.
 - **vpype** (optional): paths merged, simplified and reordered before plotting.
@@ -143,7 +143,6 @@ kills the plot in progress).
 | `PLOTMASTER_SETTINGS` | your copy in the config folder, else `config/idrawcli-settings.py` | Base engine settings file. Never written. Plotmaster adds the values saved in **Settings** (speeds, pen lift) and gives the engine the result, `engine-settings.py` in the cache folder. |
 | `PLOTMASTER_ORIGIN_SETTINGS` | the same, `idrawcli-origin-settings.py` | Base file for **Home** only (generated the same way, `engine-origin-settings.py`). |
 | `PLOTMASTER_TOOLS` | `tools/` | Where the helper scripts are (tests use stand-ins). |
-| `PLOTMASTER_SEC_PER_M_DOWN`, `PLOTMASTER_SEC_PER_LIFT`, `PLOTMASTER_REF_SPEED_PENDOWN` | `31.0`, `0.58`, `2000` | Time-estimate model, see [How it works](#time-estimates). The first was fitted with `speed_pendown` at the third value; the estimate scales it when the speed changes. The pen-up speed is read from the settings, so `PLOTMASTER_UP_MM_PER_MIN` is gone. |
 
 **Plotter model and margins** (**Settings, Machine**). The model is the list the iDraw Inkscape extension offers (A4, A3,
 A2, A1, A0). It sets the travel the engine assumes, including **how far Home moves** from the limit switches, so check
@@ -329,14 +328,15 @@ own death or a power loss; poll `/api/status` from Home Assistant for that if it
   the serial port. A first, simulated run (`--fake`, the port is never opened) gives the job's total length; the real run
   gives the length sent so far; the bar is their ratio. Moves are counted when sent, so the bar can run slightly ahead of
   the pen. On the author's machine the simulated and real totals agreed exactly (15,728.92 mm over 16,133 lines).
-- **Time estimates:** when a file is selected a background thread asks the engine for a preview of each layer
-  (`tools/estimate.py`: pen-down length, pen-up length, pen lifts; the port is never opened and it runs only while the
-  plotter is idle) and caches the result in `estimates.json`, keyed by file name, modified time and layer. The model,
-  fitted to real plots on one machine at pen-down 2000 and pen-up 8000 mm/min, is `seconds = pen-down meters x 31.0 + lifts x 0.58 + pen-up meters / (8000/60)`. When you change the speeds in Settings the estimate rescales the first and last terms by the speed ratio (an inference, not measured; the lift term is not rescaled when pen rates or delays change), so re-check it against `plots.log` after a change.
-  Over three real plots it was within 1 % on the two it was fitted to and 3 % on a third. The engine's own estimate was
-  37 to 44 % low, because pen-down moves slow down with acceleration at every corner. **Time left** is the estimate times
-  the share of path length not yet plotted; without an estimate it extrapolates from the pace so far. Retune the three
-  constants (`PLOTMASTER_SEC_PER_*`) for your machine from `plots.log`.
+- **Time estimates:** `tools/plotrun.py` also adds up what the commands sent to the board should take: pen-down and
+  pen-up travel (length / feed rate), pen lifting (height change / pen rate, plus dwells) and the number of moves.
+  For each layer of a selected file a background thread does a simulated run (the port is never opened; only while the
+  plotter is idle) and caches those figures in `estimates.json`, keyed by file, layer and machine settings.
+  `server/timing.py` multiplies each figure by a factor (seconds per move for the last). The factors start at 1, 1, 1
+  and 0 and are refit from roughly one-minute windows of every real plot, kept in `timing.jsonl`, so the estimates come
+  to fit your machine without any tuning. **Time left** is the model's figure for the rest of the plot, scaled by how
+  this plot has run so far compared with the model (a pause does not reset this). Acceleration is not modeled directly,
+  so after changing `accel` the factors take a few plots to follow.
 - **Failure detection:** a thread checks every 5 s while a plot runs: the serial device node changing (a USB reset) or
   disappearing, no moves sent for 20 s, or a pause not finishing in 20 s. It warns (a red bar, an "Error" state, a
   notification); it never kills the plot. You decide with **Cancel**.
@@ -372,7 +372,7 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `POST /api/settings/test` | Send a test message |
 
 ## Files and data
-Source (this folder): `server/server.py` (with `layout.py` for tiling and `swap.py` for multi-pen), `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
+Source (this folder): `server/server.py` (with `layout.py` for tiling and `swap.py` for multi-pen and `timing.py` for time estimates), `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`,
 `regmove.py`, `penhelper.py`, `fakeboard.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
 
 Your files follow the XDG folders:
@@ -380,7 +380,7 @@ Your files follow the XDG folders:
 | Folder | Holds | If deleted |
 |---|---|---|
 | `~/.config/plotmaster/` | `plotmaster.env`, the two engine settings files, `settings.json` (webhook and values saved on the page, mode 600) | settings are lost |
-| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (start mark and pen offset), `ink.json` (what has been drawn), `swap.json` (multi-pen: pens, gauge, marks, step), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
+| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (start mark and pen offset), `ink.json` (what has been drawn), `swap.json` (multi-pen: pens, gauge, marks, step), `layouts.json` (tiling per drawing), `plots.log`, `timing.jsonl` (observed plot timing), `notify.log` | alignment, layouts and history are lost |
 | `~/.cache/plotmaster/` | `estimates.json`, `prepared/` (tiled and optimized copies), generated `engine-*.py` | rebuilt as needed |
 | `~/.local/share/plotmaster/` | the engine environment (and vpype) | run `install.sh --engine` again |
 
@@ -388,7 +388,7 @@ Drawings stay where they are; Plotmaster never writes to the drawings folder.
 
 ## Tests
 `python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). `python3 tests/patch_test.py` tests the
-engine patch script against stand-in files. It starts the
+engine patch script against stand-in files, and `python3 tests/timing_test.py` the time model. The first starts the
 real server against stand-in engine and vpype scripts and a fake webhook receiver and checks: limits and shifted
 bounds, the pen offset, the start mark, the multi-pen steps (cancel and restart included), estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
 motion, the engine, or the page in a browser.
@@ -419,7 +419,8 @@ full, but treat it as a password.
 - Models other than the iDrawHome A3 (the shipped limits and the 295 mm homing fix are that machine's).
 - The pen's reach at the left, top and bottom edges (only the right edge was measured, with a pen).
 - Multi-pen alignment accuracy below about 1 mm; the engine's step resolution was not measured.
-- The time model on drawings with very long pen-up travel; it is fitted to three plots.
+- The time model on drawings with very long pen-up travel; it learns from your own plots, and has not yet been
+  watched over many of them.
 - Whether a service restart in the middle of a plot kills it (it is assumed to: the plot is a child of the service).
 - The page in a browser other than the author's; it uses CSS `@property`, which needs a current Chrome, Edge, Safari or
   Firefox.

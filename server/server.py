@@ -32,6 +32,7 @@ from lxml import etree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import layout  # noqa: E402
 import swap  # noqa: E402
+import timing  # noqa: E402
 
 try:
     from svgelements import Path as SEPath
@@ -103,12 +104,10 @@ PROG = os.path.join(JOBS, 'progress.json')
 PROG_TOTAL = os.path.join(JOBS, 'progress_total.json')
 STALL_S = 20                            # no moves sent for this long during a plot: warn
 TTY = _env('PLOTMASTER_TTY', '/dev/ttyACM0')
-ESTIMATE = TOOLS + '/estimate.py'
+PROG_EST = os.path.join(JOBS, 'progress_est.json')   # the simulated run behind an estimate
 EST_FILE = os.path.join(CACHE, 'estimates.json')
 # time model fitted to two real runs (2026-12-21): pen-down length, pen-up length, pen lifts
-SEC_PER_M_DOWN = float(_env('PLOTMASTER_SEC_PER_M_DOWN', '31.0'))   # fitted on one machine; see the README
-SEC_PER_LIFT = float(_env('PLOTMASTER_SEC_PER_LIFT', '0.58'))
-REF_SPEED_DOWN = float(_env('PLOTMASTER_REF_SPEED_PENDOWN', '2000'))   # speed_pendown the 31.0 s/m was fitted at; other speeds scale it
+TIMING = timing.Log(os.path.join(STATE, 'timing.jsonl'))   # observed plot timing and the factors fitted to it
 REGMOVE = TOOLS + '/regmove.py'          # pen-up move from the tracked head position to another, no homing
 PENHELPER = TOOLS + '/penhelper.py'      # holds the port during a pen swap
 REG_FILE = os.path.join(STATE, 'registration.json')
@@ -155,7 +154,10 @@ state = {
     'baseline': None,    # identity of the USB device node once moves start flowing
     'last': None,        # (mm sent, time) to spot a stall
     'pause_t': None,
-    'est': None,         # estimated total seconds of the running job (cached figure at its start)
+    'est': None,         # estimated total seconds of the running job, as predicted at its start
+    'tx': None,          # what this run's commands should take (timing.py), from its simulated run
+    'before': (0.0, None),  # (seconds, work done) of the same plot ahead of a pause
+    'watch': None,       # cuts the running engine's progress into timing observations
     'fail_sent': False,  # a failure notification went out for this job
     'ms': set(),         # progress milestones already announced for this job
     'pos': None,         # head position (x, y) in page mm while homed; (0, 0) is the home corner
@@ -922,6 +924,9 @@ def monitor():
             with lock:
                 if INK_DIRTY[0]:
                     ink_save()
+            with lock:
+                if state['busy'] == 'plot' and state['watch'] and not s['alert']:
+                    state['watch'].see(read_json(PROG))
             if state['busy'] == 'plot':
                 if s['alert']:
                     notify_fail('plot', s['alert'])
@@ -1161,8 +1166,9 @@ def job_root(name, key):
 
 
 # ---------------------------------------------------------------- time estimate
-# Per file+layer the engine's preview gives pen-down length, pen-up length and pen lifts. That takes seconds
-# (longer for big layers), so it runs in a background thread, only while the plotter is idle, and is cached.
+# Per file+layer a simulated run of the engine (no port) gives what its commands should take (see timing.py). That
+# takes seconds (longer for big layers), so it runs in a background thread, only while the plotter is idle, and is
+# cached. The seconds shown are worked out from it when asked, so they improve as plots are observed.
 est_cv = threading.Condition(lock)
 est_queue = []        # keys waiting: (name, mtime, layer)
 est_running = [None]
@@ -1170,20 +1176,18 @@ EST = {}
 
 
 def est_key(name, mtime, layer):
-    return '%s|%s|%s' % (name, mtime, layer)
+    cfg = hashlib.sha1(json.dumps(MEFF, sort_keys=True).encode()).hexdigest()[:8]     # speeds change the figures
+    return '%s|%s|%s|%s' % (name, mtime, layer, cfg)
 
 
 def est_seconds(e):
-    # pen-down time scales with 1/speed (inference: accelerating at corners may make it less than proportional);
-    # the lift time is not rescaled when pen rates or delays change
-    sd, su = MEFF.get('speed_pendown', REF_SPEED_DOWN), MEFF.get('speed_penup', 8000.0)
-    return e['down_m'] * SEC_PER_M_DOWN * REF_SPEED_DOWN / sd + e['lifts'] * SEC_PER_LIFT + e['up_m'] * 1000.0 / (su / 60.0)
+    return timing.predict(TIMING.coef, e['x'])
 
 
 def est_load():
     try:
         with open(EST_FILE) as f:
-            EST.update(json.load(f))
+            EST.update({k: v for k, v in json.load(f).items() if 'x' in v})
     except (OSError, ValueError):
         pass
 
@@ -1217,10 +1221,16 @@ def est_worker():
             root = add_margin(name, on_bed(layer_svg(source_path(name), layer)))
             tmp = os.path.join(JOBS, 'estimate_tmp.svg')
             etree.ElementTree(root).write(tmp)
-            out = subprocess.run(['nice', '-n', '19', PY, ESTIMATE, tmp, SETTINGS], cwd=BASE, capture_output=True,
-                                 text=True, timeout=900).stdout
-            line = [l for l in out.splitlines() if l.startswith('{')][-1]
-            res = json.loads(line)
+            try:
+                os.remove(PROG_EST)
+            except OSError:
+                pass
+            run = subprocess.run(['nice', '-n', '19', PY, PLOTRUN, '--fake', PROG_EST, tmp, '--quiet', '-f', SETTINGS],
+                                 cwd=BASE, capture_output=True, text=True, timeout=900)
+            got = read_json(PROG_EST)
+            if run.returncode != 0 or not got or not got.get('final'):
+                raise ValueError('the simulated run failed')
+            res = {'x': got['x'], 'down_mm': got['down_mm'], 'up_mm': got['done'] - got['down_mm'], 'lifts': got['lifts']}
         except Exception as e:  # noqa: BLE001
             res = {'error': str(e)[:200], 't': time.time()}
         with est_cv:
@@ -1250,8 +1260,8 @@ def est_request(name):
                 del EST[est_key(*item)]
                 e = None
             if e and 'error' not in e:
-                out[key] = {'status': 'done', 'seconds': int(est_seconds(e)), 'down_m': round(e['down_m'], 3),
-                            'up_m': round(e['up_m'], 3), 'lifts': e['lifts']}
+                out[key] = {'status': 'done', 'seconds': int(est_seconds(e)), 'down_m': round(e['down_mm'] / 1000, 3),
+                            'up_m': round(e['up_mm'] / 1000, 3), 'lifts': e['lifts']}
             elif e:
                 out[key] = {'status': 'error', 'error': e['error']}
             else:
@@ -1885,7 +1895,9 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                         notify_fail(kind, state['msg'])
                         return
                     state.update(ptotal=float(tot['done']), started=time.time(), baseline=None, last=None,
-                                 msg=run_msg or state['msg'])
+                                 msg=run_msg or state['msg'], tx=tot.get('x'), watch=timing.Watch(TIMING))
+                    if state['tx'] and not state['pbase']:
+                        state['est'] = int(timing.predict(TIMING.coef, state['tx']))
                 try:
                     os.remove(PROG)
                 except OSError:
@@ -1897,6 +1909,9 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                 with lock:
                     ink_take()
                     ink_save()
+                    if state['watch']:
+                        state['watch'].see(read_json(PROG), final=True)
+                        state['watch'] = None
                     state['ran'] = state.get('ran', 0) + (time.time() - (state['started'] or time.time()))
             tail = (out or '')[-600:]
             with lock:
@@ -1905,6 +1920,9 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                 if kind == 'plot' and state['pausing']:
                     d = read_json(PROG) or {}
                     state['paused_at'] = d.get('pos') or [0, 0]
+                    if d.get('first'):
+                        secs, work = state['before']
+                        state['before'] = (secs + d['t'] - d['first'], timing.plus(work, d['x']) if work else d['x'])
                     state.update(pbase=overall(), busy=None, pausing=False, paused=True, proc=None, homed=False, tail=tail,
                                  msg='Paused. Press Resume to continue (do not move the head by hand), or Abort to give up.')
                     return
@@ -2000,6 +2018,7 @@ def do_plot(name, key, multi=False, mark=False):
         state['est'] = int(est_seconds(e)) if e and 'error' not in e else None
         state.update(busy='plot', started=time.time(), ran=0, homed=False, tail='', ptotal=0.0, pbase=0.0,
                      baseline=None, last=None, pause_t=None, fail_sent=False, ms=set(), job={'file': name, 'layer': key},
+                     tx=None, before=(0.0, None), watch=None,
                      msg='Preparing the plot…')
     for f in (PROG, PROG_TOTAL):
         try:
@@ -2062,7 +2081,7 @@ def do_resume():
         job = os.path.join(JOBS, 'job.svg')
         j = state['job'] or {}
         state.update(busy='plot', started=time.time(), paused=False, pausing=False, homed=False, tail='',
-                     ptotal=0.0, baseline=None, last=None, pause_t=None, fail_sent=False,
+                     ptotal=0.0, baseline=None, last=None, pause_t=None, fail_sent=False, tx=None, watch=None,
                      ms={m for m in MILESTONES if m <= state['pbase']}, msg='Preparing to resume…')
     for f in (PROG, PROG_TOTAL):
         try:
@@ -2182,13 +2201,13 @@ def status():
             f = overall()
             s['progress'] = {'frac': round(f, 4), 'sent_mm': round(sent_mm(), 1), 'total_mm': round(state['ptotal'], 1),
                              'base': state['pbase']}
-            seg = state['pbase'] + 0.0
-            gained = f - seg
-            if busy_plot and state['est']:
-                s['eta'] = int(state['est'] * (1 - f))      # estimated total x share still to plot
-            elif busy_plot and gained > 0.03 and state['started']:
-                s['eta'] = int((now - state['started']) * (1 - f) / gained)   # no estimate cached: extrapolate
-            s['eta_basis'] = 'estimate' if state['est'] else 'pace'
+            if busy_plot and state['tx']:
+                d = read_json(PROG) or {}
+                moving = d.get('first') and not d.get('fake')
+                secs = d['t'] - d['first'] if moving else 0.0
+                done = d['x'] if moving else [0.0] * len(state['tx'])
+                s['eta'] = int(timing.time_left(TIMING.coef, state['tx'], done, secs, state['before']))
+                s['eta_basis'] = 'pace' if secs + state['before'][0] >= timing.SETTLE else 'model'
         alert = ''
         if busy_plot:
             done = sent_mm()
