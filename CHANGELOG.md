@@ -8,4 +8,6 @@ Machine settings are locked, with the reason shown, while the plotter is busy or
 The page address sent with notifications is set in Settings; `PLOTMASTER_URL` is only a fallback.
 Super B (13 x 19 in) paper size. A sheet bigger than the pen's reach is shown whole in the preview.
 Multi-pen plot (Plot's arrow): guided steps in the Status panel (formerly State), with a calibration gauge on the preview, a mark drawn with each pen as part of its plot, nudging over one held connection, undo, and the last sheet's order suggested on a new one. It replaces the manual Pen swap panel.
+The preview draws in orange what is on the paper, as it is plotted; it stays until **New sheet** or **New scrap**; these replace
+multi-pen's Clear marks.
 Settings shows a loading indicator, or what went wrong, instead of a half-filled form.

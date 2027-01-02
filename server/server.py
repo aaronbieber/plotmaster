@@ -12,6 +12,7 @@ import shlex
 import shutil
 import copy
 import glob
+import colorsys
 import json
 import math
 import os
@@ -703,6 +704,33 @@ def info_for(name):
     return dict(base, page_w=w, page_h=h, kind=kind, layers=out)
 
 
+INK_COLOR = '#e66100'      # the page draws ink on the paper in this; the preview of the art must not use it
+NOT_INK = '#7b2d8e'        # what art in or near that color is shown as instead (the file is never changed)
+PAINT = re.compile(rb'((?:stroke|fill)\s*(?::|=\s*["\'])\s*)(#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|rgb\([^)]*\)|[a-zA-Z]+)')
+
+
+def near_ink(color):
+    """Whether a CSS color would pass for the ink color: a strong, bright orange."""
+    c = color.decode().lower()
+    c = {'orange': '#ffa500', 'darkorange': '#ff8c00', 'orangered': '#ff4500'}.get(c, c)
+    try:
+        if c.startswith('#'):
+            h = c[1:] if len(c) == 7 else ''.join(x * 2 for x in c[1:])
+            rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        elif c.startswith('rgb('):
+            rgb = [float(v.strip().rstrip('%')) / (100 if '%' in v else 255) for v in c[4:-1].split(',')[:3]]
+        else:
+            return False
+        hue, sat, val = colorsys.rgb_to_hsv(*rgb)
+    except (ValueError, TypeError):
+        return False
+    return 12 <= hue * 360 <= 45 and sat > 0.6 and val > 0.6
+
+
+def keep_ink_color(svg):
+    return PAINT.sub(lambda m: m.group(1) + NOT_INK.encode() if near_ink(m.group(2)) else m.group(0), svg)
+
+
 def ends_for(name, key):
     """Where the first stroke starts and the last one ends, in preview mm. The start mark is not counted."""
     root = job_root(name, key) if key else all_layers_root(name)
@@ -891,6 +919,9 @@ def monitor():
             if SWAPH[0] is not None and not state['busy'] and time.time() - SWAP_USED[0] > SWAP_IDLE_S:
                 release_helper()
             s = status()
+            with lock:
+                if INK_DIRTY[0]:
+                    ink_save()
             if state['busy'] == 'plot':
                 if s['alert']:
                     notify_fail('plot', s['alert'])
@@ -1469,7 +1500,7 @@ def draw_mark(d, then):
     """Have the pen in the holder draw one more mark (through the helper), then call then()."""
     free = swap.free_spots(d)
     if not free:
-        return False, 'The gauge is full: move it, or change the scrap and press Clear marks.'
+        return False, 'The gauge is full: move it, or change the paper under it and press New sheet or New scrap.'
     p = swap.pen(d, d['loaded'])
     if p and p['offset']:
         use_offset(p['offset'])
@@ -1553,8 +1584,6 @@ def wizard_step(name, d, action, data):
                     'y': round(min(max(num(data.get('y'), -2000, 2000, 'y'), 0), ry - h), 1), 'w': w, 'h': h}
     elif action == 'accept_gauge' and flow == 'place':
         d.update(placed=True, flow='pen')
-    elif action == 'clear_marks' and flow not in ('center', 'judge', 'plotting'):
-        d['marks'] = []
     elif action == 'change' and resting:
         d.update(flow='pen', undo=None)
     elif action == 'holder' and flow == 'pen':
@@ -1596,12 +1625,6 @@ def wizard_step(name, d, action, data):
         d.update(flow='done' if data.get('yes') else 'plot', pending=None)
     elif action == 'another' and flow == 'done':
         d['flow'] = 'plot'
-    elif action == 'new_sheet' and flow in ('plot', 'done', 'ready'):
-        pw, ph = paper_size(layout_of(name))
-        d['marks'] = [m for m in d['marks'] if not (m['x'] <= pw and m['y'] <= ph)]
-        if d['steps']:
-            d.update(prev=d['steps'], steps=[])
-        d.update(flow='plot', undo=None)
     elif action == 'order' and resting:
         d['order'] = 'same' if data.get('value') == 'same' else 'reversed'
     elif action == 'spare' and flow in ('plot', 'done', 'ready'):
@@ -1676,6 +1699,122 @@ def wizard_step(name, d, action, data):
     return True, 'ok'
 
 
+# ---------------------------------------------------------------- ink on the bed
+# What has been drawn and is still there, whatever drawing is selected: every pen-down move of every plot (ink.json,
+# from the trace plotrun.py writes) and the multi-pen marks (swap.json). It is forgotten only when the operator says the
+# paper under it has changed. Positions are where the carriage went minus the pen offset of that plot, so that, shifted
+# by the offset in effect, they line up with what is about to be plotted, as the start and multi-pen marks do.
+INK_FILE = os.path.join(STATE, 'ink.json')
+TRACE = PROG + '.trace'
+INK = {'gen': 0, 'segs': []}      # [x1, y1, x2, y2]; gen changes whenever segments are taken away
+INK_MAX = 200000
+TRACE_AT = [0, (0.0, 0.0)]        # bytes of the trace already taken, and the offset of the running job
+INK_DIRTY = [False]
+
+
+def ink_load():
+    d = read_json(INK_FILE)
+    if isinstance(d, dict):
+        INK.update({k: d[k] for k in INK if k in d})
+    try:
+        os.remove(TRACE)          # from before a restart: its offset is not known any more
+    except OSError:
+        pass
+
+
+def ink_save():
+    tmp = INK_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(INK, f, separators=(',', ':'))
+    os.replace(tmp, INK_FILE)
+    INK_DIRTY[0] = False
+
+
+def ink_take():
+    """Move what the running plot has drawn since last time into the record."""
+    with lock:
+        try:
+            with open(TRACE, 'rb') as f:
+                f.seek(TRACE_AT[0])
+                data = f.read()
+        except OSError:
+            return
+        data = data[:data.rfind(b'\n') + 1]          # a line still being written waits
+        if not data:
+            return
+        TRACE_AT[0] += len(data)
+        ox, oy = TRACE_AT[1]
+        for line in data.split(b'\n')[:-1]:
+            x1, y1, x2, y2 = (float(v) for v in line.split())
+            INK['segs'].append([round(x1 - ox, 2), round(y1 - oy, 2), round(x2 - ox, 2), round(y2 - oy, 2)])
+        if len(INK['segs']) > INK_MAX:
+            del INK['segs'][:-INK_MAX]
+            INK['gen'] += 1
+        INK_DIRTY[0] = True
+
+
+def ink_new_trace(offset):
+    """Before a run: keep what the last one drew, and start a clean trace for a job shifted by `offset`."""
+    with lock:
+        ink_take()
+        try:
+            os.remove(TRACE)
+        except OSError:
+            pass
+        TRACE_AT[:] = [0, offset]
+
+
+def ink_view():
+    """What /api/status says about the ink; the segments themselves come from /api/ink. Called with the lock held."""
+    ink_take()
+    return {'gen': INK['gen'], 'n': len(INK['segs']),
+            'crosses': [{'file': n, 'x': m['x'], 'y': m['y'], 'other': m['other']}
+                        for n, d in SWAP.items() for m in d.get('marks', []) if m['inked']],
+            'layers': any(d.get('steps') for d in SWAP.values())}      # layers of a multi-pen sheet
+
+
+def ink_segs(q):
+    """The segments after the first `since` of them, or all if `gen` is no longer current."""
+    with lock:
+        since = int(q.get('since') or 0) if q.get('gen') == str(INK['gen']) else 0
+        return {'gen': INK['gen'], 'since': since, 'segs': INK['segs'][since:]}
+
+
+def ink_post(data):
+    """The paper was changed (`new_sheet`), or what lies around it (`new_scrap`): forget the ink that went with it.
+    Something is on the sheet if it lies wholly within the paper, which has its top-left corner at home."""
+    name, action = data.get('file'), data.get('action')
+    source_path(name)
+    if action not in ('new_sheet', 'new_scrap'):
+        return False, 'unknown action'
+    pw, ph = paper_size(layout_of(name))
+    sheet = action == 'new_sheet'
+
+    def gone(x, y):
+        return (x <= pw and y <= ph) == sheet
+
+    with lock:
+        if state['busy'] or state['paused']:
+            return False, 'Not while the plotter is busy or paused.'
+        if swapping():
+            return False, 'A pen swap is under way: finish it, or leave multi-pen.'
+        ink_take()
+        INK['segs'] = [s for s in INK['segs'] if not gone(max(s[0], s[2]), max(s[1], s[3]))]
+        INK['gen'] += 1
+        for n in list(SWAP):
+            d = swap.design(SWAP, n)
+            settle(n, d)
+            d['marks'] = [m for m in d['marks'] if not gone(m['x'], m['y'])]
+            if sheet:
+                if d['steps']:
+                    d.update(prev=d['steps'], steps=[])
+                if d['flow'] in ('plot', 'done', 'ready', 'stopped'):
+                    d.update(flow='plot', undo=None, pending=None)
+        ink_save()
+        swap_save()
+    return True, 'ok'
+
+
 # ---------------------------------------------------------------- machine
 def set_state(**kw):
     with lock:
@@ -1714,7 +1853,7 @@ def overall():
     return state['pbase'] + (1 - state['pbase']) * part
 
 
-def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=None, pre=None, pre_msg=None):
+def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=None, pre=None, pre_msg=None, env=None):
     def worker():
         try:
             if pre:    # first bring the head back to the home corner (pen up, relative move, no homing)
@@ -1751,17 +1890,21 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                     os.remove(PROG)
                 except OSError:
                     pass
-            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+            p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE, env=env)
             set_state(proc=p)
             out, _ = p.communicate()
             if kind == 'plot':
                 with lock:
+                    ink_take()
+                    ink_save()
                     state['ran'] = state.get('ran', 0) + (time.time() - (state['started'] or time.time()))
             tail = (out or '')[-600:]
             with lock:
                 if state['busy'] != kind:   # aborted meanwhile
                     return
                 if kind == 'plot' and state['pausing']:
+                    d = read_json(PROG) or {}
+                    state['paused_at'] = d.get('pos') or [0, 0]
                     state.update(pbase=overall(), busy=None, pausing=False, paused=True, proc=None, homed=False, tail=tail,
                                  msg='Paused. Press Resume to continue (do not move the head by hand), or Abort to give up.')
                     return
@@ -1833,7 +1976,7 @@ def do_plot(name, key, multi=False, mark=False):
     if multi and mark and not swap.ready_marks(d):       # one per seating, drawn before the layer
         free = swap.free_spots(d)
         if not free:
-            return False, 'The gauge is full: move it, or change the scrap and press Clear marks.'
+            return False, 'The gauge is full: move it, or change the paper under it and press New sheet or New scrap.'
         spot = free[0]
         try:
             add_old_half(root, *carriage(spot, reg_offset()))
@@ -1871,6 +2014,7 @@ def do_plot(name, key, multi=False, mark=False):
         elif d:
             d['multi'] = False
         swap_save()
+    ink_new_trace(reg_offset())
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-o', job, '--quiet', '-f', SETTINGS],
                 pre=back_to_origin(),
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '--quiet', '-f', SETTINGS],
@@ -1926,9 +2070,12 @@ def do_resume():
         except OSError:
             pass
     release_helper()
+    ink_new_trace(TRACE_AT[1])
+    at = state.get('paused_at') or [0, 0]
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-m', 'res_plot', '-o', job, '--quiet', '-f', SETTINGS],
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '-m', 'res_plot', '--quiet', '-f', SETTINGS],
                 run_msg='Resuming %s, layer %s…' % (j.get('file'), j.get('layer')),
+                env=dict(os.environ, PLOTMASTER_START='%s,%s' % tuple(at)),
                 on_ok=lambda: plot_ok(j.get('file'), j.get('layer')),
                 fail_msg='Resume failed')
     return True, 'resuming'
@@ -2063,6 +2210,8 @@ def status():
             if state['pausing'] and state['pause_t'] and now - state['pause_t'] > STALL_S and not alert:
                 alert = 'The pause has not completed after %d s: the plotter may have lost its connection. Press Cancel to stop.' % int(now - state['pause_t'])
         s['alert'] = alert
+    with lock:
+        s['ink'] = ink_view()
     s['pos'] = list(state['pos']) if state['pos'] and state['homed'] else None
     s['port'] = os.path.exists(TTY)
     s['port_path'] = TTY
@@ -2111,6 +2260,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, info_for(q.get('file')))
             elif u.path == '/api/swap':
                 self.send(200, swap_view(q.get('file')))
+            elif u.path == '/api/ink':
+                self.send(200, ink_segs(q))
             elif u.path == '/api/settings':
                 self.send(200, settings_view())
             elif u.path == '/api/estimate':
@@ -2119,7 +2270,7 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, ends_for(q.get('file'), q.get('layer')))
             elif u.path == '/api/preview':
                 root = job_root(q.get('file'), q.get('layer')) if q.get('layer') else all_layers_root(q.get('file'))
-                self.send(200, etree.tostring(preview_frame(root, q.get('file'))), 'image/svg+xml')
+                self.send(200, keep_ink_color(etree.tostring(preview_frame(root, q.get('file')))), 'image/svg+xml')
             else:
                 self.send(404, {'error': 'not found'})
         except NotReady as e:
@@ -2163,6 +2314,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': ok, 'message': m})
             elif u.path == '/api/swap':
                 ok, m = swap_post(data)
+            elif u.path == '/api/ink':
+                ok, m = ink_post(data)
             elif u.path.startswith('/api/reg/'):
                 ok, m = reg_post(u.path[len('/api/reg/'):], data)
             else:
@@ -2182,6 +2335,7 @@ if __name__ == '__main__':
     est_load()
     reg_load()
     swap_load()
+    ink_load()
     cfg_load()
     machine_apply()
     os.environ['PLOTMASTER_ENGINE_SETTINGS'] = SETTINGS     # what regmove.py reads

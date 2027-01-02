@@ -277,6 +277,7 @@
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
       <p class="note">The preview shows everything the pen can reach (<span id="reach">…</span> mm) and the whole sheet, whichever is longer each way. Solid dark line: the edge of a sheet that is bigger than the reach. Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked. Dashed gray: the drawing's page (one box per copy when tiling).</p>
+      <div class="btns" id="inkbar" style="display:none"><button id="newsheet" title="The paper was changed: forget what is drawn on it">New sheet</button><button id="newscrap" title="The scrap off the sheet was changed: forget what is drawn on it">New scrap</button></div>
     </div>
     <div class="below">
     <div class="col">
@@ -316,6 +317,7 @@
         </div>
         <div class="btns" id="sadd"><button id="splace" title="Put a start mark on the preview, then drag it anywhere the pen reaches">Add start mark</button></div>
         <div class="note" id="snote"></div>
+        <div class="note warn" id="soverlap"></div>
       </div>
     </div>
     </div>
@@ -394,6 +396,7 @@ async function poll() {
     }
     updatePlot();
     if (info && !swDrag) { await loadSwap(); showSwap(); }
+    inkChanged();
   } catch(e) { $('navinfo').textContent = 'No answer from Plotmaster.'; st.offline = true; updatePlot(); }
 }
 let est = {}, estFor = null, estTimer = null;
@@ -716,7 +719,7 @@ function drawOv() {
   for (const [x, y, w, t] of pages) h += guide(x, y, w, t, x + w > lx || y + t > ly ? '#c01c28' : '#999', 0.3);
   const [ox, oy] = info.shift;      // marks are inked where the carriage goes: their spot plus the pen offset
   const dot = (q, r, color) => '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="' + r + '" fill="' + color + '"/>';
-  h += swapOverlay(k);
+  h += inkOverlay() + swapOverlay(k);
   if (ends && ends.start) h += dot(ends.start, 1.8, '#1a7f37') + dot(ends.end, 1.2, '#c01c28');   // red is smaller: both show if they coincide
   const sm = info.start, half = info.spiral.size / 2;
   if (sm) {      // the start mark, with room around it to take hold of
@@ -727,7 +730,75 @@ function drawOv() {
   $('ov').innerHTML = h;
   dragBox(W, H);
   dragMark(W, H);
+  showInk();
 }
+const INK = '#e66100';      // ink on the paper; the server keeps art in the preview away from this color
+let inkSegs = [], inkD = '', inkGen = null, inkBusy = false;
+const segD = s => 'M' + s[0] + ' ' + s[1] + 'L' + s[2] + ' ' + s[3];
+function inkOverlay() {      // what is already on the bed; the crosses of a multi-pen plot under way are drawn by swapOverlay
+  const ink = st.ink, [ox, oy] = info.shift, own = sw && swFor === info.file && sw.active, arm = 4;
+  const line = (x, y, dir) => '<path d="M' + x + ' ' + (y + dir * arm) + 'V' + y + 'H' + (x + dir * arm) + '" fill="none" stroke="' + INK + '" stroke-width="0.6"/>';
+  let h = '<path id="trace" transform="translate(' + ox + ' ' + oy + ')" d="' + inkD + '" fill="none" stroke="' + INK + '" stroke-width="0.6" stroke-linecap="round"/>';
+  for (const m of ink ? ink.crosses : []) {
+    if (own && m.file === info.file) continue;
+    h += line(m.x + ox, m.y + oy, -1);
+    if (m.other) h += line(m.x + ox + m.other[0], m.y + oy + m.other[1], 1);
+  }
+  return h;
+}
+async function loadInk() {      // fetch only the segments not seen yet
+  const ink = st.ink;
+  if (!ink || inkBusy || (ink.gen === inkGen && ink.n === inkSegs.length)) return;
+  inkBusy = true;
+  try {
+    const {ok, j} = await api('/api/ink?gen=' + inkGen + '&since=' + inkSegs.length);
+    if (ok) {
+      if (j.gen !== inkGen || !j.since) { inkSegs = []; inkD = ''; }
+      inkGen = j.gen;
+      for (const s of j.segs) inkSegs.push(s);
+      inkD += j.segs.map(segD).join('');
+      const el = $('trace');
+      if (el) el.setAttribute('d', inkD);      // not a redraw: a drag under way is left alone
+    }
+  } finally { inkBusy = false; }
+}
+function near(s, x, y, r) {      // whether the segment passes within r of the point
+  const dx = s[2] - s[0], dy = s[3] - s[1], len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((x - s[0]) * dx + (y - s[1]) * dy) / len)) : 0;
+  return Math.hypot(s[0] + t * dx - x, s[1] + t * dy - y) < r;
+}
+const onSheet = (x, y) => x <= info.paper.w && y <= info.paper.h;
+function showInk() {      // each button appears when there is something for it to forget
+  const ink = st.ink;
+  if (!ink || !info) return;
+  let sheet = ink.layers, scrap = false;
+  const see = on => { if (on) sheet = true; else scrap = true; };
+  for (const s of inkSegs) see(onSheet(Math.max(s[0], s[2]), Math.max(s[1], s[3])));
+  for (const m of ink.crosses) see(onSheet(m.x, m.y));
+  const off = locked() || (sw && (sw.elsewhere || SWAPPING.includes(sw.flow)));
+  $('inkbar').style.display = sheet || scrap ? '' : 'none';
+  $('newsheet').style.display = sheet ? '' : 'none';
+  $('newscrap').style.display = scrap ? '' : 'none';
+  $('newsheet').disabled = $('newscrap').disabled = !!off;
+  const sm = info.start;      // warn, but allow: overprinting can be on purpose
+  const over = sm && !locked() && inkSegs.some(s => near(s, sm.x, sm.y, info.spiral.size / 2));
+  $('soverlap').textContent = over ? 'The start mark is over ink already on the paper.' : '';
+}
+let inkDrawn = '';
+async function inkChanged() {
+  await loadInk();
+  showInk();
+  const now = st.ink ? JSON.stringify([st.ink.gen, st.ink.crosses]) : '';
+  if (now !== inkDrawn && info && !dragging && !swDrag) { inkDrawn = now; drawOv(); }
+}
+async function forgetInk(action, question) {
+  if (!confirm(question)) return;
+  const {ok, j} = await api('/api/ink', {file: info.file, action});
+  if (!ok) alert(j.message || j.error);
+  await poll(); await refreshInfo();
+}
+$('newsheet').onclick = () => forgetInk('new_sheet', 'Start a new sheet? What is drawn on the paper is removed from the preview.');
+$('newscrap').onclick = () => forgetInk('new_scrap', 'New scrap? What is drawn off the paper is removed from the preview.');
 function dragMark(W, H) {
   const g = $('grab'); if (!g) return;      // always draggable: a plot under way keeps the spot it started with
   const RX = info.area.x, RY = info.area.y, [ox, oy] = info.shift, half = info.spiral.size / 2;
@@ -784,7 +855,7 @@ const overArt = () => {      // by the bounding box of each layer, so it can war
   const b = sw.box;
   return !!b && info.layers.some(l => l.bounds && b.x < l.bounds[2] && b.x + b.w > l.bounds[0] && b.y < l.bounds[3] && b.y + b.h > l.bounds[1]);
 };
-const gaugeNote = () => (overArt() ? ' <b>The gauge covers part of the drawing.</b>' : '') + (sw.room ? '' : ' <b>The gauge is full:</b> move it, or change the scrap and ' + link('clearmarks', 'clear marks') + '.');
+const gaugeNote = () => (overArt() ? ' <b>The gauge covers part of the drawing.</b>' : '') + (sw.room ? '' : ' <b>The gauge is full:</b> move it, or change the paper under it (then New sheet or New scrap, by the preview).');
 const layerName = k => info.kind === 'none' ? 'the drawing' : 'layer ' + esc(k);
 
 function screen() {
@@ -799,7 +870,7 @@ function screen() {
   if (managing) return head('Pens and gauge') + (sw.pens.map(p => '<div class="pen"><b>' + esc(p.name) + '</b>' + (p.name === sw.loaded ? ' <span class="note">in the holder</span>' : '') +
       '<small>' + (p.offset ? 'offset ' + p.offset[0] + ', ' + p.offset[1] + ' mm · ' + when(p.t) : 'not measured') + '</small>' +
       '<span class="penacts"><a class="lnk" data-a="rename" data-v="' + esc(p.name) + '">rename</a> <a class="lnk" data-a="forget" data-v="' + esc(p.name) + '">forget</a></span></div>').join('') || note('No saved pens.')) +
-    boxFields() + btn('clearmarks', 'Clear marks', '', busy) + (sw.flow === 'plot' || sw.flow === 'done' || sw.flow === 'ready' ? btn('change', 'A different pen is in the holder', '', busy) : '') +
+    boxFields() + (sw.flow === 'plot' || sw.flow === 'done' || sw.flow === 'ready' ? btn('change', 'A different pen is in the holder', '', busy) : '') +
     (sw.pens.length ? btn('forgetall', 'Forget all pens', '', busy) : '') + links(link('unmanage', '&lsaquo; Back'), leave);
   const foot = links(link('manage', 'Pens and gauge'), leave);
   if (sw.flow === 'place') return head('Place the calibration gauge') + note('Drag the blue box on the preview, on or off the paper, where the pen can draw.' + gaugeNote()) +
@@ -823,12 +894,12 @@ function screen() {
       note(gaugeNote()) +
       (wants ? '' : btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw)) +
       (sw.flow === 'ready' && sw.undo ? links(link('undo', 'Undo this offset')) : '') +
-      links(!sw.new_sheet && Object.keys(sw.layers).length ? link('sheet', 'New sheet') : '', link('manage', 'Pens and gauge'), leave);
+      links(link('manage', 'Pens and gauge'), leave);
   }
   if (sw.flow === 'done') return head(held + ': done') + note(sw.ready ? sw.ready + (sw.ready > 1 ? ' marks' : ' mark') + ' from ' + held + ' to check the next pen against.' : held + ' has no mark down yet.') +
     btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', 'primary', sw.ready ? busy : noDraw) +
     btn('another', 'Plot another layer', '', busy) + (sw.ready ? btn('spare', 'Draw a spare mark with ' + held, '', noDraw) : '') + homeNote + note(gaugeNote()) +
-    links(link('sheet', 'New sheet'), link('manage', 'Pens and gauge'), leave);
+    links(link('manage', 'Pens and gauge'), leave);
   if (sw.flow === 'pull') return head('Take out ' + held + ' and put in the next pen') + note('Clamp it at your usual height.') +
     btn('pulled', "I've swapped", 'primary', busy) + btn('kept', "I didn't take it out", '', busy) + links(leave);
   if (sw.flow === 'which') return head('Which pen is in now?') + penField('') + btn('picked', 'Accept', 'primary', busy) +
@@ -879,7 +950,7 @@ async function startPlot(multi) {
 function swapOverlay(k) {      // the gauge, and the lines really drawn in it, placed as the drawing is (shifted by the pen offset)
   if (!sw || swFor !== info.file || !sw.active || !sw.box) return '';
   const b = sw.box, one = k ? 1 / k : 1, [ox, oy] = info.shift, a = sw.arm;
-  const line = (x, y, dir) => '<path d="M' + x + ' ' + (y + dir * a) + 'V' + y + 'H' + (x + dir * a) + '" fill="none" stroke="#000" stroke-width="0.5"/>';
+  const line = (x, y, dir) => '<path d="M' + x + ' ' + (y + dir * a) + 'V' + y + 'H' + (x + dir * a) + '" fill="none" stroke="' + INK + '" stroke-width="0.6"/>';
   let h = '';
   for (const m of sw.marks) {
     h += line(m.x + ox, m.y + oy, -1);
@@ -928,10 +999,8 @@ $('sw_body').onclick = async e => {
   else if (a === 'rename') { const to = prompt('New name for ' + v, v); if (to && to.trim() && to.trim() !== v) await swapDo('rename', {pen: v, to}); }
   else if (a === 'forget') { if (confirm('Forget ' + v + ' and its offset?')) await swapDo('forget', {pen: v}); }
   else if (a === 'forgetall') { if (confirm('Forget the saved pens of this drawing?')) await swapDo('forget', {all: true}); }
-  else if (a === 'clearmarks') { if (confirm('Clear the marks? Do this when the scrap or paper under the gauge has changed.')) await swapDo('clear_marks'); }
   else if (a === 'turn') { const w = $('sw_w').value; $('sw_w').value = $('sw_h').value; $('sw_h').value = w; await setBox(+$('sw_w').value, +$('sw_h').value); }
   else if (a === 'same' || a === 'reversed') await swapDo('order', {value: a});
-  else if (a === 'sheet') { if (confirm('Start a new sheet? Marks on the paper are removed from the preview.')) await swapDo('new_sheet'); }
   else if (a === 'markyes' || a === 'markno') await swapDo('mark_drawn', {yes: a === 'markyes'});
   else if (['swap', 'spare', 'another', 'pulled', 'kept', 'hover', 'undo'].includes(a)) await swapDo(a);
   else if (a === 'draw') await swapDo('draw_new');

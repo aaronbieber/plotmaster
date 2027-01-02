@@ -30,7 +30,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
 [Requirements](#requirements) · [Get the engine](#get-the-engine) · [Install](#install) · [The engine patches](#the-engine-patches) · [Configuration](#configuration) · [Using it](#using-it) ·
-[Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Multi-pen plot](#multi-pen-plot) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Ink on the bed](#ink-on-the-bed) · [Multi-pen plot](#multi-pen-plot) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
 [License](#license)
 
@@ -227,6 +227,16 @@ begins with that spiral, in the same job, so the pen goes straight from it to th
 mm; 5 and 10 to start) shape it. There is one for the plotter; **remove mark** turns it off. It is a fixed spot: the paper
 margin does not move it, the pen offset does (as it does the drawing), and it may sit off the paper. A resumed plot does not repeat it.
 
+## Ink on the bed
+Everything the pen draws shows in **orange** on the preview as it is plotted: the art, the start mark and the multi-pen
+marks. It stays there, whatever drawing is selected, so you can see how far a plot has got, what is already on the paper
+and where the start mark can go (it warns if the mark is over ink, but lets you). Ink is forgotten only when you say the
+paper under it changed: **New sheet**, under the preview, forgets what lies on the paper (and starts a multi-pen sheet
+over); **New scrap** forgets what lies off it. Each appears when there is something for it to forget.
+
+The trace is what was sent to the board, which can run a little ahead of the pen. Art in or near orange is shown in
+purple in the preview; the file is not changed.
+
 ## Multi-pen plot
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
 land a little apart. A multi-pen plot measures that and shifts the plot's coordinates to cancel it. Tolerance is about
@@ -247,8 +257,8 @@ now reads **Multi-pen plot**. The arrow only chooses; the button acts. The Statu
    you start with the pen already in.
 
 Only ink and taking a pen out cannot be undone; **Leave multi-pen** is there at every step. The preview draws the marks
-as their real lines, and they stay where they were drawn when you move the gauge; **Clear marks** (under **Pens and
-gauge**) forgets them when the scrap has changed. The step is saved, so a reload or a restart resumes it (press Home
+as their real lines, and they stay where they were drawn when you move the gauge; **New sheet** or **New scrap** (see
+[Ink on the bed](#ink-on-the-bed)) forgets them when the paper under them has changed. The step is saved, so a reload or a restart resumes it (press Home
 first after a restart). One connection is held while nudging and let go before a plot or Home and after 5 idle minutes.
 Times are logged to `swap.log` in the state folder.
 
@@ -349,7 +359,9 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | `POST /api/layout` `{file, rows, cols, copies, margin, gap, rotate, optimize}` or `{file, reset: true}` | Save a drawing's layout |
 | `POST /api/settings/vpype` `{vpype_path?, pipeline?}` | Try vpype |
 | `GET /api/ends?file=&layer=` | Where the first stroke starts and the last one ends, in preview mm (no `layer`: the whole drawing) |
-| `GET /api/swap?file=`, `POST /api/swap` `{file, action}` | The multi-pen step, pens, gauge and marks; `action`: `enter`, `leave`, `box`, `accept_gauge`, `holder`, `swap`, `pulled`, `picked`, `nudge`, `draw_new`, `accept`, `correct`, `undo`, `new_sheet`, ... |
+| `GET /api/swap?file=`, `POST /api/swap` `{file, action}` | The multi-pen step, pens, gauge and marks; `action`: `enter`, `leave`, `box`, `accept_gauge`, `holder`, `swap`, `pulled`, `picked`, `nudge`, `draw_new`, `accept`, `correct`, `undo`, ... |
+| `POST /api/ink` `{file, action}` | Forget ink: `new_sheet` (on the drawing's paper) or `new_scrap` (off it); `ink` in `/api/status` counts the segments |
+| `GET /api/ink?gen=&since=` | The drawn segments, `[x1, y1, x2, y2]` in page mm; only those after `since` while `gen` is current |
 | `GET /api/preview?file=&layer=` | The layer as it will plot (shifted) as SVG |
 | `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
@@ -368,7 +380,7 @@ Your files follow the XDG folders:
 | Folder | Holds | If deleted |
 |---|---|---|
 | `~/.config/plotmaster/` | `plotmaster.env`, the two engine settings files, `settings.json` (webhook and values saved on the page, mode 600) | settings are lost |
-| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (start mark and pen offset), `swap.json` (multi-pen: pens, gauge, marks, step), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
+| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (start mark and pen offset), `ink.json` (what has been drawn), `swap.json` (multi-pen: pens, gauge, marks, step), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
 | `~/.cache/plotmaster/` | `estimates.json`, `prepared/` (tiled and optimized copies), generated `engine-*.py` | rebuilt as needed |
 | `~/.local/share/plotmaster/` | the engine environment (and vpype) | run `install.sh --engine` again |
 

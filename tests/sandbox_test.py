@@ -64,6 +64,8 @@ if os.path.exists(T + '/fail'):
 if os.path.exists(T + '/slow'):
     json.dump({'done': 30.0, 'lines': 1, 'final': False, 'fake': False, 't': 0}, open(f, 'w')); time.sleep(2)
     json.dump({'done': 60.0, 'lines': 2, 'final': False, 'fake': False, 't': 0}, open(f, 'w')); time.sleep(60); sys.exit(0)
+if os.path.exists(T + '/trace'):
+    open(f + '.trace', 'w').write(open(T + '/trace').read())
 json.dump({'done': 100.0, 'lines': 3, 'final': True, 'fake': False, 't': 0}, open(f, 'w'))
 ''' % (LOG, T))
 write(DRAW + '/t.svg', '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="420mm" height="297mm" viewBox="0 0 420 297">
@@ -441,7 +443,8 @@ try:
     P()
     check('the new pen marks a fresh cell, clear of old ink', 'M 305.00000 111.00000' in job() and V()['ready'] == 1, V()['marks'])
 
-    S('new_sheet')
+    I = lambda a: J('/api/ink', {'file': 't.svg', 'action': a})
+    I('new_sheet')
     v = V()
     check('a new sheet drops marks on the paper and suggests the reverse order', v['flow'] == 'plot' and v['marks'] == []
           and v['suggest'] == {'layer': '1', 'pen': 'red', 'last': False}, v)
@@ -483,8 +486,8 @@ try:
     check('a pen can be renamed', v['loaded'] == 'marker' and 'red' not in json.dumps(v['layers']) and v['pens'][1]['name'] == 'marker', v)
     S('spare'); S('spare'); S('spare'); S('spare'); S('spare'); S('spare')
     check('a full gauge is refused', V()['room'] == 0 and S('spare')[0] == 409, V())
-    S('clear_marks')
-    check('clearing the marks frees it', V()['room'] == 6 and V()['marks'] == [])
+    I('new_sheet')
+    check('a new sheet frees it', V()['room'] == 6 and V()['marks'] == [])
     S('forget', pen='marker')
     check('forgetting the held pen asks for another', V()['flow'] == 'pen' and V()['loaded'] is None and len(V()['pens']) == 1, V())
     S('leave')
@@ -492,6 +495,38 @@ try:
     check('a plain plot draws no mark', 'L 305.00000 105.00000' not in job() and not V()['multi'], V())
 
     J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
+
+    ink = lambda: J('/api/status')[1]['ink']
+    segs = lambda: J('/api/ink')[1]['segs']
+    I('new_sheet'); I('new_scrap')
+    check('both together forget everything', segs() == [] and ink()['crosses'] == [] and not ink()['layers'], ink())
+    A3 = {'file': 't.svg', 'rows': 1, 'cols': 1, 'gap': 0, 'paper': 'a3', 'orient': 'landscape'}
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 1, 'y': 2})
+    open(T + '/trace', 'w').write('11 12 21 22\n391 102 395 102\n399 9')
+    gen = ink()['gen']
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    check('what a plot draws is recorded, less its pen offset; a half line is not', segs() == [[10, 10, 20, 20], [390, 100, 394, 100]], segs())
+    check('and only the new segments are sent', J('/api/ink?gen=%d&since=1' % gen)[1]['segs'] == [[390, 100, 394, 100]]
+          and len(J('/api/ink?gen=stale&since=1')[1]['segs']) == 2)
+    os.remove(T + '/trace')
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
+    check('smaller paper', J('/api/layout', dict(A3, paper='custom', paper_w=300, paper_h=200))[0] == 200)
+    I('new_sheet')
+    check('a new sheet keeps ink off the paper', segs() == [[390, 100, 394, 100]] and ink()['gen'] != gen, segs())
+    open(T + '/trace', 'w').write('10 10 20 20\n')
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    I('new_scrap')
+    check('new scrap keeps ink on the paper', segs() == [[10, 10, 20, 20]], segs())
+    os.remove(T + '/trace')
+    I('new_sheet')
+    J('/api/layout', A3)
+    open(DRAW + '/o.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+                                     '<path d="M1 1L9 9" stroke="#ff7800"/><path d="M1 2L9 9" style="stroke:orange"/>'
+                                     '<path d="M1 3L9 9" stroke="#ff0000"/><path d="M1 4L9 9" stroke="#008800"/></svg>')
+    p = call('/api/preview?file=o.svg')[1]
+    check('art near the ink color is shown in another', b'#ff7800' not in p and b'orange' not in p and p.count(b'#7b2d8e') == 2
+          and b'#ff0000' in p and b'#008800' in p, p)
+    os.remove(DRAW + '/o.svg')
 
     # vpype, with a stand-in that copies its input
     stub = os.path.join(T, 'vpype')
