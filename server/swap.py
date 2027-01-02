@@ -19,9 +19,10 @@ def design(store, name):
     d = store.setdefault(name, {})
     for k, v in (('pens', []), ('box', None), ('placed', False), ('marks', []), ('seat', 0), ('loaded', None),
                  ('layers', {}), ('active', False), ('multi', False), ('flow', None), ('swap', None),
-                 ('pending', None), ('undo', None), ('steps', []), ('prev', []), ('order', 'reversed')):
+                 ('pending', None), ('undo', None), ('steps', [])):
         d.setdefault(k, type(v)() if isinstance(v, (list, dict)) else v)
-    d.pop('used', None)          # kept by earlier versions
+    for k in ('used', 'prev', 'order'):      # kept by earlier versions
+        d.pop(k, None)
     return d
 
 
@@ -53,19 +54,6 @@ def ready_marks(d):
     return [i for i, m in enumerate(d['marks']) if m['seat'] == d['seat'] and m['inked'] and m['other'] is None]
 
 
-def sequence(d):
-    """The order suggested for this sheet, from the last one."""
-    return d['prev'][::-1] if d['order'] == 'reversed' else list(d['prev'])
-
-
-def suggestion(d):
-    """The next {layer, pen, last} to offer, or None."""
-    seq, n = sequence(d), len(d['steps'])
-    if n >= len(seq):
-        return None
-    return {'layer': seq[n][0], 'pen': seq[n][1], 'last': n == len(seq) - 1}
-
-
 def record(d, layer, name):
     if not d['steps'] or d['steps'][-1] != [layer, name]:
         d['steps'].append([layer, name])
@@ -76,6 +64,5 @@ def rename(d, old, new):
     pen(d, old)['name'] = new
     if d['loaded'] == old:
         d['loaded'] = new
-    for k in ('steps', 'prev'):
-        d[k] = [[la, new if p == old else p] for la, p in d[k]]
+    d['steps'] = [[la, new if p == old else p] for la, p in d['steps']]
     d['layers'] = {k: new if v == old else v for k, v in d['layers'].items()}

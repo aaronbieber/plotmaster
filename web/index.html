@@ -857,21 +857,21 @@ function dragMark(W, H) {
 let sw = null, swFor = null, swDrag = false, swDrawn = '';
 const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;'}[c]));
 const SWAPPING = ['pull', 'which', 'center', 'judge'];
-let fixing = false, nudgeStep = 1, leaving = null, managing = false, markChoice = null, seenSuggest = '', seenFlow = '';
+let fixing = false, nudgeStep = 1, leaving = null, managing = false, markChoice = null, seenPen = '', seenFlow = '';
 const inWizard = () => !!(sw && swFor === (info && info.file) && (sw.active || sw.elsewhere));
 async function loadSwap() {
   if (!info) return;
   const name = info.file;
   const {ok, j} = await api('/api/swap?file=' + encodeURIComponent(name));
   if (!ok || !info || info.file !== name || swDrag) return;
-  if (swFor !== name) { leaving = null; managing = false; seenSuggest = ''; seenFlow = ''; }
+  if (swFor !== name) { leaving = null; managing = false; seenPen = ''; seenFlow = ''; }
   sw = j; swFor = name;
   if (sw.flow !== seenFlow) { seenFlow = sw.flow; fixing = false; leaving = null; markChoice = null; }
-  const sug = sw.active && sw.flow === 'plot' && sw.suggest;      // offered once: a different layer may then be picked
-  const key = sug ? name + ' ' + sw.order + ' ' + sug.layer + ' ' + sug.pen : '';
-  if (key && key !== seenSuggest) {
-    seenSuggest = key;
-    const l = info.layers.find(x => String(x.key) === sug.layer);
+  // a pen in the holder brings up the layer it last drew, once: any other may then be picked
+  const key = sw.active && (sw.flow === 'plot' || sw.flow === 'ready') && sw.loaded ? name + ' ' + sw.loaded : '';
+  if (key && key !== seenPen) {
+    seenPen = key;
+    const l = info.layers.find(x => sw.layers[x.key] === sw.loaded);
     if (l && l.key !== layer) { layer = l.key; localStorage.setItem('pl.layer', layer); drawLayers(); showPreview(); showEst(); }
   }
   showSwap(); updatePlot();
@@ -918,25 +918,22 @@ function screen() {
   if (sw.flow === 'stopped') return head('The plot stopped') + note('Did the mark get drawn, both arms? It is in the gauge on the page.') +
     btn('markyes', 'Yes, the mark is there', 'primary', busy) + btn('markno', 'No, or only part of it', '', busy) + links(leave);
   if (sw.flow === 'plot' || sw.flow === 'ready') {
-    const sug = sw.suggest, lay = info.layers.find(l => l.key === layer), why = whyNoPlot(lay);
-    const wants = sug && sug.pen !== sw.loaded;
-    const markDefault = !(sug && sug.last && String(layer) === sug.layer);
-    const mark = markChoice === null ? markDefault : markChoice;
+    const lay = info.layers.find(l => l.key === layer), why = whyNoPlot(lay);
+    // no mark needed on a sheet's last layer: every other one has been drawn
+    const last = info.layers.length > 1 && info.layers.every(l => l.key === layer || sw.drawn.includes(String(l.key)));
+    const mark = markChoice === null ? !last : markChoice;
     return head(sw.flow === 'ready' ? held + ' is lined up' : 'Plot with ' + held) +
-      (sw.new_sheet ? note('New sheet. Order: ' + (sw.order === 'reversed' ? 'reversed' : 'the same as last time') + '. ' + link(sw.order === 'reversed' ? 'same' : 'reversed', sw.order === 'reversed' ? 'Same order as last sheet' : 'Reverse the order')) : '') +
-      (wants ? note('<b>Last sheet, ' + layerName(sug.layer) + ' was plotted with ' + esc(sug.pen) + '.</b> ' + held + ' is in the holder.') +
-        btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark with ' + held + ', then swap', 'primary', sw.ready ? busy : noDraw) : '') +
-      btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, wants ? '' : 'primary', !!why) + note(why) +
+      btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, 'primary', !!why) + note(why) +
       (sw.ready ? note('A mark from ' + held + ' is already down.') : '<label class="chkline"><input type="checkbox" id="sw_mark"' + (mark ? ' checked' : '') + '> Draw registration mark</label>') +
       note(gaugeNote()) +
-      (wants ? '' : btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw)) +
+      btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw) +
       (sw.flow === 'ready' && sw.undo ? links(link('undo', 'Undo this offset')) : '') +
-      links(link('manage', 'Pens and gauge'), leave);
+      links(link('change', 'A different pen is in the holder'), link('manage', 'Pens and gauge'), leave);
   }
   if (sw.flow === 'done') return head(held + ': done') + note(sw.ready ? sw.ready + (sw.ready > 1 ? ' marks' : ' mark') + ' from ' + held + ' to check the next pen against.' : held + ' has no mark down yet.') +
     btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', 'primary', sw.ready ? busy : noDraw) +
     btn('another', 'Plot another layer', '', busy) + (sw.ready ? btn('spare', 'Draw a spare mark with ' + held, '', noDraw) : '') + homeNote + note(gaugeNote()) +
-    links(link('manage', 'Pens and gauge'), leave);
+    links(link('change', 'A different pen is in the holder'), link('manage', 'Pens and gauge'), leave);
   if (sw.flow === 'pull') return head('Take out ' + held + ' and put in the next pen') + note('Clamp it at your usual height.') +
     btn('pulled', "I've swapped", 'primary', busy) + btn('kept', "I didn't take it out", '', busy) + links(leave);
   if (sw.flow === 'which') return head('Which pen is in now?') + penField('') + btn('picked', 'Accept', 'primary', busy) +
@@ -1040,7 +1037,6 @@ $('sw_body').onclick = async e => {
   else if (a === 'forget') { if (confirm('Forget ' + v + ' and its offset?')) await swapDo('forget', {pen: v}); }
   else if (a === 'forgetall') { if (confirm('Forget the saved pens of this drawing?')) await swapDo('forget', {all: true}); }
   else if (a === 'turn') { const w = $('sw_w').value; $('sw_w').value = $('sw_h').value; $('sw_h').value = w; await setBox(+$('sw_w').value, +$('sw_h').value); }
-  else if (a === 'same' || a === 'reversed') await swapDo('order', {value: a});
   else if (a === 'markyes' || a === 'markno') await swapDo('mark_drawn', {yes: a === 'markyes'});
   else if (['swap', 'spare', 'another', 'pulled', 'kept', 'hover', 'undo'].includes(a)) await swapDo(a);
   else if (a === 'draw') await swapDo('draw_new');

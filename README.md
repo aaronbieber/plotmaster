@@ -255,8 +255,9 @@ now reads **Multi-pen plot**. The arrow only chooses; the button acts. The Statu
 5. **Draw the other half**, or accept the position without drawing. If the halves are off, tap the way the new one
    missed; with a spare mark it draws again, without one the correction is taken unchecked. **Undo** restores the
    previous offset until the next plot.
-6. Plot the next layer. On a **new sheet**, Plotmaster suggests the last sheet's order reversed (or the same order), so
-   you start with the pen already in.
+6. Plot the next layer, or start a **new sheet**. Any layer and pen may come next. The page keeps the quickest route at
+   hand for reversing the order each time: the pen still in the holder brings up the layer it last drew. If you have
+   changed or removed the pen yourself, say so with **A different pen is in the holder**.
 
 Only ink and taking a pen out cannot be undone; **Leave multi-pen** is there at every step. The preview draws the marks
 as their real lines, and they stay where they were drawn when you move the gauge; **New sheet** or **New scrap** (see

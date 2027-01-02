@@ -472,10 +472,8 @@ try:
     I = lambda a: J('/api/ink', {'file': 't.svg', 'action': a})
     I('new_sheet')
     v = V()
-    check('a new sheet drops marks on the paper and suggests the reverse order', v['flow'] == 'plot' and v['marks'] == []
-          and v['suggest'] == {'layer': '1', 'pen': 'red', 'last': False}, v)
-    S('order', value='same')
-    check('or the same order', V()['suggest'] == {'layer': '1', 'pen': 'black', 'last': False}, V()['suggest'])
+    check('a new sheet drops marks on the paper and expects no order', v['flow'] == 'plot' and v['marks'] == []
+          and v['drawn'] == [] and 'suggest' not in v, v)
     S('swap')
     v = V()
     check('with no mark down, swap draws one first', v['flow'] == 'pull' and len(v['marks']) == 1, v)

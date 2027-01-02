@@ -1515,7 +1515,7 @@ def swap_view(name):
         sx, sy = swap_signs()
         pw, ph = paper_size(layout_of(name))
         other = swapping()
-        ses, sug = d['swap'], swap.suggestion(d)
+        ses = d['swap']
         return {'active': d['active'], 'multi': d['multi'], 'flow': d['flow'], 'loaded': d['loaded'], 'box': d['box'],
                 'pens': [{'name': p['name'], 't': p.get('t'),
                           'offset': [p['offset'][0] * sx or 0.0, p['offset'][1] * sy or 0.0] if p['offset'] else None}
@@ -1523,8 +1523,8 @@ def swap_view(name):
                 'marks': [{'x': m['x'], 'y': m['y'], 'other': m['other'],
                            'framed': bool(m.get('frame'))} for m in d['marks'] if m['inked']],
                 'ready': len(swap.ready_marks(d)), 'room': len(swap.free_spots(d)), 'arm': swap.ARM, 'frame': swap.FRAME, 'max': swap.MAX_PENS,
-                'layers': d['layers'], 'suggest': sug, 'order': d['order'], 'has_prev': bool(d['prev']),
-                'new_sheet': bool(d['prev']) and not d['steps'], 'pending': d['pending'], 'undo': bool(d['undo']),
+                'layers': d['layers'], 'drawn': [s[0] for s in d['steps']],
+                'pending': d['pending'], 'undo': bool(d['undo']),
                 'swap': {k: ses[k] for k in ('pen', 'out', 'hovering', 'new')} if ses else None,
                 'elsewhere': other if other != name else None,
                 'paper': [pw, ph]}
@@ -1684,7 +1684,6 @@ def wizard_step(name, d, action, data):
         names = [p['name'] for p in d['pens']] if data.get('all') else [data.get('pen')]
         d['pens'] = [p for p in d['pens'] if p['name'] not in names]
         d['steps'] = [s for s in d['steps'] if s[1] not in names]
-        d['prev'] = [s for s in d['prev'] if s[1] not in names]
         d['layers'] = {k: v for k, v in d['layers'].items() if v not in names}
         d['undo'] = None
         if d['loaded'] in names:
@@ -1702,8 +1701,6 @@ def wizard_step(name, d, action, data):
         d.update(flow='done' if data.get('yes') else 'plot', pending=None)
     elif action == 'another' and flow == 'done':
         d['flow'] = 'plot'
-    elif action == 'order' and resting:
-        d['order'] = 'same' if data.get('value') == 'same' else 'reversed'
     elif action == 'spare' and flow in ('plot', 'done', 'ready'):
         err = reg_check()
         if err:
@@ -1884,8 +1881,7 @@ def ink_post(data):
             d['marks'] = [m for m in d['marks'] if not gone(m['x'], m['y'])]
             if sheet:
                 d.pop('shift', None)
-                if d['steps']:
-                    d.update(prev=d['steps'], steps=[])
+                d['steps'] = []
                 if d['flow'] in ('plot', 'done', 'ready', 'stopped'):
                     d.update(flow='plot', undo=None, pending=None)
         ink_save()
