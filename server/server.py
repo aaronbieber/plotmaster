@@ -676,7 +676,7 @@ def info_for(name):
     kind, layers = layer_groups(root)
     out = []
     for key, gs in layers.items():
-        ck = (eff['tag'], loaded_paper()['margin'], key, reg_offset())
+        ck = (eff['tag'], loaded_paper()['margin'], key, reg_offset(), room_shift(name))
         if ck not in _bounds_cache:
             if len(_bounds_cache) > 500:
                 _bounds_cache.clear()
@@ -703,7 +703,7 @@ def info_for(name):
                            else 'goes above or left of the page origin')
         out.append({'key': key, 'visible_in_file': any(not hidden(g) for g in gs) if gs else True,
                     'bounds': b, 'ok': ok, 'why': why})
-    return dict(base, page_w=w, page_h=h, kind=kind, layers=out)
+    return dict(base, page_w=w, page_h=h, kind=kind, layers=out, room=room_view(name))
 
 
 INK_COLOR = '#e66100'      # the page draws ink on the paper in this; the preview of the art must not use it
@@ -810,6 +810,8 @@ def cfg_load():
         CFG['prep'] = d.get('prep') or {}
         CFG['paper'] = d.get('paper') or {}
         CFG['swap'] = d.get('swap') or {}
+        if isinstance(d.get('pen_room'), (int, float)):
+            CFG['pen_room'] = d['pen_room']
         p = d.get('plotter') or {}
         if p.get('model') in MODELS:
             CFG['plotter'] = p
@@ -964,6 +966,7 @@ def settings_view():
                 'events': dict(CFG['events']), 'page_url': page_url(),
                 'swap': {k: bool((CFG.get('swap') or {}).get(k)) for k in ('invert_x', 'invert_y')}, 'last': dict(NOTE_LAST) or None,
                 'plotter': dict(plotter(), models=[[k, m['name']] for k, m in MODELS.items()], reach=list(reach())),
+                'pen_room': pen_room(),
                 'prep': dict(prep_cfg(), found=exe, version=version),
                 'machine': {k: {'value': MEFF.get(k), 'base': base.get(k), 'min': MACHINE[k][0], 'max': MACHINE[k][1]}
                             for k in MACHINE}}
@@ -973,6 +976,13 @@ def settings_post(data):
     if 'plotter' in data or 'machine' in data or data.get('machine_reset'):
         release_helper()
     with lock:
+        if 'pen_room' in data:
+            if state['busy'] or state['paused']:
+                return False, 'This can only change while the plotter is idle (nothing running or paused).'
+            try:
+                CFG['pen_room'] = num(data['pen_room'], 0, 50, 'Room for pen offsets')
+            except ValueError as e:
+                return False, str(e)
         if data.get('clear_url'):
             CFG['url'] = ''
         u = (data.get('url') or '').strip()
@@ -1154,10 +1164,64 @@ def shift(root, dx, dy):
     return root
 
 
-def add_margin(name, root):
+def placed(name, root):
     """Move an untiled drawing in from the home edges. (A tiled sheet has the margin built into it.)"""
     m = 0 if is_tiled(layout_of(name)) else loaded_paper()['margin']
     return shift(root, m, m)
+
+
+# A pen held further from home than the one before it needs the carriage nearer home by that much, which it cannot go
+# if the art starts at the edge. So every drawing is moved in, once for all its layers, until it is clear of home.
+PEN_ROOM = 5.0       # mm, unless set otherwise in Settings
+_extent_cache = {}
+
+
+def pen_room():
+    return CFG.get('pen_room', PEN_ROOM)
+
+
+def art_extent(name):
+    """(bounds of all layers together, number of layers) of a drawing as laid out, before any shift."""
+    ck = (effective(name)['tag'], loaded_paper()['margin'], model()['x'], model()['y'])
+    if ck not in _extent_cache:
+        if len(_extent_cache) > 100:
+            _extent_cache.clear()
+        _, layers = layer_groups(etree.parse(source_path(name)).getroot())
+        found = [b for b in (bounds(placed(name, on_bed(layer_svg(source_path(name), k)))) for k in layers) if b]
+        box = [f(b[i] for b in found) for i, f in enumerate((min, min, max, max))] if found else None
+        _extent_cache[ck] = (box, len(layers))
+    return _extent_cache[ck]
+
+
+def room_shift(name):
+    """(x, y) mm this drawing is moved to leave room for pen offsets. Never so far that it stops fitting."""
+    d = SWAP.get(name) or {}
+    if d.get('shift') is not None:             # a layer was started on this sheet: the rest have to land on it
+        return tuple(d['shift'])
+    if d.get('steps'):                         # plotted before drawings were moved
+        return (0.0, 0.0)
+    box, _ = art_extent(name)
+    if not box:
+        return (0.0, 0.0)
+    return tuple(round(min(max(0.0, pen_room() - lo), max(0.0, far - hi)), 2) for lo, hi, far in
+                 zip(box[:2], box[2:], limits_of(name)))
+
+
+def room_view(name):
+    """The shift, and the sides on which a drawing of several layers still has less than the room asked for."""
+    dx, dy = room_shift(name)
+    box, n = art_extent(name)
+    short = []
+    if box and n > 1:
+        rx, ry = reach()      # a pen offset moves the carriage, so the far sides are up to the reach, not the paper
+        free = (('left', box[0] + dx), ('top', box[1] + dy), ('right', rx - box[2] - dx), ('bottom', ry - box[3] - dy))
+        short = [[side, max(0.0, round(v, 1))] for side, v in free if v < pen_room() - EDGE]
+    return {'dx': dx, 'dy': dy, 'mm': pen_room(), 'short': short}
+
+
+def add_margin(name, root):
+    """Where the drawing goes on the sheet: the margin, then the room left for pen offsets."""
+    return shift(placed(name, root), *room_shift(name))
 
 
 def job_root(name, key):
@@ -1816,6 +1880,7 @@ def ink_post(data):
             settle(n, d)
             d['marks'] = [m for m in d['marks'] if not gone(m['x'], m['y'])]
             if sheet:
+                d.pop('shift', None)
                 if d['steps']:
                     d.update(prev=d['steps'], steps=[])
                 if d['flow'] in ('plot', 'done', 'ready', 'stopped'):
@@ -1989,6 +2054,7 @@ def do_plot(name, key, multi=False, mark=False):
         return False, 'unknown layer'
     if not lay['ok']:
         return False, 'Blocked: ' + '; '.join(lay['why'])
+    room = room_view(name)
     root = job_root(name, key)
     spot = None
     if multi and mark and not swap.ready_marks(d):       # one per seating, drawn before the layer
@@ -2029,6 +2095,8 @@ def do_plot(name, key, multi=False, mark=False):
     with lock:
         if multi:
             i = swap.add_mark(d, spot, False) if spot else None
+            if d.get('shift') is None:
+                d['shift'] = [room['dx'], room['dy']]
             d.update(flow='plotting', undo=None, pending={'layer': key, 'pen': d['loaded'], 'mark': i})
         elif d:
             d['multi'] = False

@@ -16,6 +16,9 @@ maker's, not reimplemented. Plotmaster adds the workflow around it:
   "done at" clock. The estimate learns your machine from the plots you run, and the time left adjusts to the current plot.
 - **Tiling:** several copies of one drawing on a sheet, each layer gathered across all copies, so each pen is fitted once and
   the paper stays put.
+- **Room for pen offsets:** a drawing closer than 5 mm (set in **Settings**) to the home edges is moved in when loaded,
+  all layers together, as far as it still fits, so that a pen held further from home can still be lined up. The page
+  says when it moved, and warns where less room than that is left.
 - **vpype** (optional): paths merged, simplified and reordered before plotting.
 - **Multi-pen plot:** guided steps that draw a small mark with each pen, let you line the next pen up against it and
   remember each pen's offset (no homing).

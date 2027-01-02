@@ -12,4 +12,6 @@ The preview draws in orange what is on the paper, as it is plotted; it stays unt
 multi-pen's Clear marks.
 Time estimates are learned from real plots and the time left adjusts to the plot under way; the
 `PLOTMASTER_SEC_PER_*` and `PLOTMASTER_REF_SPEED_PENDOWN` settings are gone.
+Drawings are moved in from the home edges when loaded, to leave room for pen offsets. The text under the preview is now a
+legend, which tells the machine's limit (dashed red) from what is off the paper (striped).
 Settings shows a loading indicator, or what went wrong, instead of a half-filled form.

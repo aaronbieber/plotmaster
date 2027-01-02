@@ -61,6 +61,10 @@
   .file .m { color:var(--mut); font-size:12px; }
   .note { color:var(--mut); font-size:12.5px; margin:8px 0 0; }
   .note.warn { color:#8a5a00; }
+  #legend { list-style:none; padding:0; margin:8px 0 0; color:var(--mut); font-size:12.5px; }
+  #legend li { display:flex; gap:8px; align-items:baseline; margin-top:3px; }
+  #legend .sw { width:28px; height:10px; flex:none; }
+  #legend b { color:var(--fg); }
   #stage.prep { background:linear-gradient(45deg, #ececec 25%, #fafafa 25% 50%, #ececec 50% 75%, #fafafa 75%) 0 0 / 113.137px 113.137px; animation:stripes 4s linear infinite; }
   @keyframes stripes { to { background-position:113.137px 0; } }
   #stage.prep img, #stage.prep svg { visibility:hidden; }
@@ -189,6 +193,7 @@
       <section class="sec" style="margin-top:14px">
         <h3>Pen swap</h3>
         <div class="in">
+          <div class="mrow"><label for="sw_room">Room for pen offsets (mm)</label><input id="sw_room" type="number" min="0" max="50" step="0.5"><small>Drawings closer than this to the home edges are moved in when loaded. Not a drawing with a multi-pen layer already on the sheet.</small></div>
           <div class="note" style="margin:0 0 6px">Which way the offset numbers count, to suit where you stand. Changing these rewrites the numbers shown, not what gets plotted.</div>
           <label class="chk"><input type="checkbox" id="sw_x"><span>Invert x coordinate for pen swap<small>Positive X then points to the preview's left.</small></span></label>
           <label class="chk"><input type="checkbox" id="sw_y"><span>Invert y coordinate for pen swap<small>Positive Y then points to the preview's top.</small></span></label>
@@ -276,8 +281,16 @@
     <div class="tabs"><div>Preview <span id="pvinfo" class="note"></span><label><input type="checkbox" id="pvall"> all layers</label><label><input type="checkbox" id="pvends"> show start/end</label></div></div>
     <div class="view">
       <div id="stage"><img id="pv" alt=""><svg id="ov" preserveAspectRatio="none"></svg></div>
-      <p class="note">The preview shows everything the pen can reach (<span id="reach">…</span> mm) and the whole sheet, whichever is longer each way. Solid dark line: the edge of a sheet that is bigger than the reach. Dashed red line: where the paper or the reach ends, with the paper's top-left corner at home. Anything past it is blocked. Dashed gray: the drawing's page (one box per copy when tiling).</p>
       <div class="btns" id="inkbar" style="display:none"><button id="newsheet" title="The paper was changed: forget what is drawn on it">New sheet</button><button id="newscrap" title="The scrap off the sheet was changed: forget what is drawn on it">New scrap</button></div>
+      <p class="note" id="roomnote" style="display:none"></p>
+      <ul id="legend">
+        <li><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><path d="M1 5H27" stroke="#c01c28" stroke-width="2" stroke-dasharray="7 2"/></svg><span><b>Machine limit</b> (<span id="lg_reach">…</span> mm): as far as the pen can move. Nothing goes past it.</span></li>
+        <li id="lg_off"><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><pattern id="offsw" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2.5" height="5" fill="#d6d6d6"/></pattern><rect x="1" y="0.5" width="26" height="9" fill="url(#offsw)" stroke="#bbb"/></svg><span><b>Off the paper</b> (paper is <span id="lg_paper">…</span> mm). Art here is blocked; start and registration marks may go here, onto scrap.</span></li>
+        <li><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><path d="M1 5H27" stroke="#999" stroke-width="2" stroke-dasharray="7 2"/></svg><span><b>Drawing page</b>, one for each copy when tiling. Not a limit.</span></li>
+        <li><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><path d="M1 5H27" stroke="#e66100" stroke-width="2"/></svg><span><b>Ink already drawn</b>, until you press New sheet or New scrap. Orange art shows purple, so as not to look like it.</span></li>
+        <li id="lg_drag"><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><path d="M1 5H27" stroke="#0757b3" stroke-width="2"/></svg><span><b>Movable</b>: drag the start mark or the gauge.</span></li>
+        <li id="lg_ends"><svg class="sw" viewBox="0 0 28 10" aria-hidden="true"><circle cx="8" cy="5" r="4" fill="#1a7f37"/><circle cx="20" cy="5" r="3" fill="#c01c28"/></svg><span><b>Start</b> (green) and <b>end</b> (red) of what is shown.</span></li>
+      </ul>
     </div>
     <div class="below">
     <div class="col">
@@ -603,7 +616,6 @@ function showPreview() {
   $('pv').src = '/api/preview?file=' + encodeURIComponent(info.file) + (all ? '' : '&layer=' + encodeURIComponent(layer)) + '&t=' + Date.now();
   $('ov').setAttribute('viewBox', '0 0 ' + info.frame.x + ' ' + info.frame.y);
   $('stage').style.aspectRatio = info.frame.x + ' / ' + info.frame.y;
-  $('reach').textContent = info.area.x + ' × ' + info.area.y;
   loadEnds(); drawOv();
   $('pvinfo').textContent = '— ' + info.file + (all ? ', all layers' : info.kind === 'none' ? '' : ', layer ' + layer);
 }
@@ -641,7 +653,7 @@ async function loadSettings() {
   }
   const j = r.j;
   showPlotter(j.plotter); showMachine(j.machine); showPrep(j.prep);
-  $('sw_x').checked = j.swap.invert_x; $('sw_y').checked = j.swap.invert_y; $('sw_res').textContent = '';
+  $('sw_room').value = j.pen_room; $('sw_x').checked = j.swap.invert_x; $('sw_y').checked = j.swap.invert_y; $('sw_res').textContent = '';
   $('wh_cur').textContent = j.url_set ? 'Saved: ' + j.url_masked : 'No address saved yet.';
   document.querySelectorAll('#setov [data-ev]').forEach(c => { c.checked = !!j.events[c.dataset.ev]; });
   $('wh_res').textContent = j.last ? 'Last message (' + j.last.event + '): ' + (j.last.ok ? 'sent, ' : 'FAILED, ') + j.last.detail + ' at ' + new Date(j.last.t * 1000).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'}).toLowerCase() : '';
@@ -659,6 +671,11 @@ function showPrep(p) {
   $('vp_path').value = p.vpype_path; $('vp_pipe').value = p.pipeline; $('vp_on').checked = p.optimize;
   $('d_gap').value = p.gap;
 }
+$('sw_room').onchange = async () => {
+  const {ok, j} = await api('/api/settings', {pen_room: $('sw_room').value});
+  $('sw_res').textContent = ok ? 'Saved.' : j.message || j.error || 'Not saved';
+  if (ok) loadLayers(true);
+};
 $('sw_x').onchange = $('sw_y').onchange = async () => {      // saved at once
   const {ok, j} = await api('/api/settings', {swap: {invert_x: $('sw_x').checked, invert_y: $('sw_y').checked}});
   $('sw_res').textContent = ok ? 'Saved.' : j.message || j.error || 'Not saved';
@@ -712,12 +729,17 @@ function drawOv() {
     return '<rect x="' + x0 + '" y="' + y0 + '" width="' + (Math.min(x + w, W - width / 2) - x0) + '" height="' + (Math.min(y + t, H - width / 2) - y0) + '" fill="none" stroke="' + color + '" stroke-width="' + width + '" stroke-dasharray="7 2"/>';
   };
   const red = k ? Math.max(1.4 - 1 / k, 0.4) : 1.4;               // 1 px thinner than 1.4 mm
-  let h = guide(0, 0, lx, ly, '#c01c28', red);
-  const pw = info.paper.w, ph = info.paper.h;       // a sheet bigger than the reach gets its own outline
-  if (pw > lx || ph > ly) h += guide(0, 0, pw, ph, '#333', 0.6).replace(' stroke-dasharray="7 2"', '');
-  const pages = info.tiled ? info.tiles : [[info.layout.margin, info.layout.margin, info.page_w, info.page_h]];
-  for (const [x, y, w, t] of pages) h += guide(x, y, w, t, x + w > lx || y + t > ly ? '#c01c28' : '#999', 0.3);
   const [ox, oy] = info.shift;      // marks are inked where the carriage goes: their spot plus the pen offset
+  const pw = info.paper.w, ph = info.paper.h, rm = info.room || {dx: 0, dy: 0, short: []};
+  // the paper lies where the pen offset puts it in carriage terms; the machine's reach never moves
+  // what is off the paper is striped: no line of the art can be taken for that
+  const band = k ? 20 / k : 6;                                    // one gray and one white stripe: 20 screen px
+  let h = '<pattern id="offpat" width="' + band + '" height="' + band + '" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="' + band / 2 + '" height="' + band + '" fill="#000" fill-opacity="0.16"/></pattern>' +
+    '<path d="M0 0H' + W + 'V' + H + 'H0Z M' + ox + ' ' + oy + 'h' + pw + 'v' + ph + 'h' + -pw + 'Z" fill-rule="evenodd" fill="url(#offpat)"/>' +
+    guide(0, 0, RX, RY, '#c01c28', red);
+  const m = info.layout.margin;
+  const pages = info.tiled ? info.tiles : [[m, m, info.page_w, info.page_h]];
+  for (const [x, y, w, t] of pages) h += guide(x + rm.dx + ox, y + rm.dy + oy, w, t, '#999', 0.3);
   const dot = (q, r, color) => '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="' + r + '" fill="' + color + '"/>';
   h += inkOverlay() + swapOverlay(k);
   if (ends && ends.start) h += dot(ends.start, 1.8, '#1a7f37') + dot(ends.end, 1.2, '#c01c28');   // red is smaller: both show if they coincide
@@ -728,9 +750,24 @@ function drawOv() {
       '<path d="' + spiral(info.spiral) + '" stroke="#0757b3" stroke-width="0.5" fill="none"/></g>';
   }
   $('ov').innerHTML = h;
+  $('lg_reach').textContent = RX + ' × ' + RY;
+  $('lg_paper').textContent = +pw.toFixed(1) + ' × ' + +ph.toFixed(1);
+  $('lg_off').style.display = ox > 0 || oy > 0 || ox + pw < W - 0.05 || oy + ph < H - 0.05 ? '' : 'none';
+  $('lg_drag').style.display = sm || h.includes('id="swbox"') ? '' : 'none';
+  $('lg_ends').style.display = ends && ends.start ? '' : 'none';
+  showRoom(rm);
   dragBox(W, H);
   dragMark(W, H);
   showInk();
+}
+function showRoom(rm) {      // why the drawing is not where its margin alone would put it
+  const moved = [rm.dx ? rm.dx + ' mm right' : '', rm.dy ? rm.dy + ' mm down' : ''].filter(Boolean).join(' and ');
+  const short = rm.short.map(([side, mm]) => side + ' (' + mm + ' mm)').join(', ');
+  const t = (moved ? 'Shifted ' + moved + ' to leave room for pen offsets.' : '') +
+    (short ? ' Less than ' + rm.mm + ' mm free on the ' + short + ': a pen offset that way may not fit.' : '');
+  $('roomnote').textContent = t.trim();
+  $('roomnote').className = 'note' + (short ? ' warn' : '');
+  $('roomnote').style.display = t ? '' : 'none';
 }
 const INK = '#e66100';      // ink on the paper; the server keeps art in the preview away from this color
 let inkSegs = [], inkD = '', inkGen = null, inkBusy = false;

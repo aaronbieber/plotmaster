@@ -7,7 +7,7 @@ It starts the real server in a temporary folder with stub tools (they only log w
 fake webhook receiver, and checks: layers and limits, the pen offset, the start mark, multi-pen plotting, plotting with a shifted layer, progress and time estimates, and every notification event.
 Not covered: real motion, the engine itself, and the page in a browser.
 """
-import json, os, shutil, site, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import json, os, re, shutil, site, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -165,6 +165,7 @@ try:
     check('logo served', b'<svg' in call('/logo.svg')[1])
     i = J('/api/layers?file=t.svg')[1]
     check('two layers, layer 2 within limits', len(i['layers']) == 2 and i['layers'][1]['ok'], i)
+    J('/api/settings', {'pen_room': 0})      # most checks below place art by the margin alone; see 'room for pen offsets'
     J('/api/home', {}); s = idle()
     check('homed at 0,0', s['homed'] and s['pos'] == [0.0, 0.0], s)
     J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
@@ -335,6 +336,22 @@ try:
     check('margin moves an untiled drawing', [round(v) for v in b] == [4, 4, 104, 64], b)
     check('margin applies to other drawings', J('/api/layers?file=t.svg')[1]['layers'][0]['bounds'][0] == 24)
     check('margin shows in the preview', 'translate(8.00000,8.00000)' in call('/api/preview?file=c.svg')[1].decode())
+    # room for pen offsets: every layer moves in together when the drawing is loaded, as far as it still fits
+    J('/api/settings', {'pen_room': 5})
+    i = J('/api/layers?file=c.svg')[1]
+    b = i['layers'][0]['bounds']
+    check('room for pen offsets moves the drawing in', [round(v) for v in b] == [5, 5, 105, 65] and (i['room']['dx'], i['room']['dy']) == (1, 1), (b, i['room']))
+    check('all layers move together', [round(v) for v in i['layers'][1]['bounds'][:2]] == [15, 15], i['layers'][1])
+    check('the preview shows it moved', 'translate(2.00000,2.00000)' in call('/api/preview?file=c.svg')[1].decode(),
+          re.findall(r'translate\([^)]*\)', call('/api/preview?file=c.svg')[1].decode()))
+    write(DRAW + '/wide.svg', open(DRAW + '/c.svg').read().replace('width="100mm"', 'width="406mm"').replace('viewBox="0 0 200 120"', 'viewBox="0 0 812 120"')
+          .replace('M 0 0 L 200 120', 'M 0 0 L 812 120'))
+    J('/api/layout', {'file': 'wide.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3})
+    w = J('/api/layers?file=wide.svg')[1]
+    check('never moved past the reach, and the short sides are named', w['layers'][0]['ok'] and w['room']['dx'] == 2
+          and [v[0] for v in w['room']['short']] == ['left', 'right'], w['room'])
+    check('negative room refused', J('/api/settings', {'pen_room': -1})[0] == 409)
+    J('/api/settings', {'pen_room': 0}); J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 4, 'gap': 3})
     J('/api/layout', {'file': 'c.svg', 'reset': True})
     check('reset keeps the margin', J('/api/layers?file=c.svg')[1]['layout']['margin'] == 4)
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3})
@@ -474,6 +491,11 @@ try:
     J('/api/abort', {}); idle(); os.remove(T + '/slow')
     J('/api/reg/start', {'remove': True})
     check('a cancelled plot asks about the mark', V()['flow'] == 'stopped', V())
+    was = J('/api/layers?file=t.svg')[1]['room']
+    J('/api/settings', {'pen_room': 12})
+    now = J('/api/layers?file=t.svg')[1]['room']
+    check('with a layer on the sheet, the drawing stays where it was', (now['dx'], now['dy']) == (was['dx'], was['dy']), (was, now))
+    J('/api/settings', {'pen_room': 0})
     S('mark_drawn', yes=False)
     v = V()
     check('no mark: back to plot, the spot stays taken', v['flow'] == 'plot' and v['ready'] == 0 and v['room'] == 4, v)
