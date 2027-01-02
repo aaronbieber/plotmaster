@@ -158,6 +158,7 @@ state = {
     'tx': None,          # what this run's commands should take (timing.py), from its simulated run
     'before': (0.0, None),  # (seconds, work done) of the same plot ahead of a pause
     'watch': None,       # cuts the running engine's progress into timing observations
+    'rest': None,        # (mm, timing figures) left at a pause
     'fail_sent': False,  # a failure notification went out for this job
     'ms': set(),         # progress milestones already announced for this job
     'pos': None,         # head position (x, y) in page mm while homed; (0, 0) is the home corner
@@ -915,6 +916,18 @@ def notify_complete(name, key):
     notify('complete', title, msg, file=name, layer=key, plot_seconds=secs, estimate_seconds=state.get('est'))
 
 
+LOOKING = [None, None]     # the drawing on the page, and what it was last queued for measuring as
+
+
+def measure_ahead():
+    name = LOOKING[0]
+    if not name or state['busy']:
+        return
+    sig = (name, effective(name)['tag'], json.dumps(MEFF, sort_keys=True))
+    if sig != LOOKING[1] and est_request(name):
+        LOOKING[1] = sig
+
+
 def monitor():
     """Watches a running plot even when nobody has the page open: stalls and resets, and milestones."""
     while True:
@@ -922,6 +935,7 @@ def monitor():
         try:
             if SWAPH[0] is not None and not state['busy'] and time.time() - SWAP_USED[0] > SWAP_IDLE_S:
                 release_helper()
+            measure_ahead()
             s = status()
             with lock:
                 if INK_DIRTY[0]:
@@ -1117,19 +1131,25 @@ def start_mark():
     return dict(m, ok=ok, **shape)
 
 
-def add_start(root, mark):
-    """Draw a spiral before anything else in the job, to get a dry pen flowing. It is a fixed spot (scrap, usually):
-    the margin does not move it, but the pen offset does, so every pen inks the same place."""
+def start_points(mark):
+    """The start mark's spiral, in carriage mm: the pen offset moves it, the margin does not."""
     ox, oy = reg_offset()
-    s = page_info(root)[2]
-    vb = root.get('viewBox')
-    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
     r, steps = mark['size'] / 2, int(mark['turns'] * 36) or 1
     pts = []
     for i in range(steps + 1):
         f = i / steps
         a = f * mark['turns'] * 2 * math.pi
-        pts.append('%.5f %.5f' % (minx + (mark['x'] + ox + r * f * math.cos(a)) / s, miny + (mark['y'] + oy + r * f * math.sin(a)) / s))
+        pts.append((mark['x'] + ox + r * f * math.cos(a), mark['y'] + oy + r * f * math.sin(a)))
+    return pts
+
+
+def add_start(root, mark):
+    """Draw a spiral before anything else in the job, to get a dry pen flowing. It is a fixed spot (scrap, usually):
+    the margin does not move it, but the pen offset does, so every pen inks the same place."""
+    s = page_info(root)[2]
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
+    pts = ['%.5f %.5f' % (minx + x / s, miny + y / s) for x, y in start_points(mark)]
     path = etree.Element(SVGNS + 'path')
     path.set('d', 'M ' + ' L '.join(pts))
     path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))
@@ -1251,7 +1271,7 @@ def est_seconds(e):
 def est_load():
     try:
         with open(EST_FILE) as f:
-            EST.update({k: v for k, v in json.load(f).items() if 'x' in v})
+            EST.update({k: v for k, v in json.load(f).items() if 'head' in v})    # older entries lack it
     except (OSError, ValueError):
         pass
 
@@ -1295,6 +1315,8 @@ def est_worker():
             if run.returncode != 0 or not got or not got.get('final'):
                 raise ValueError('the simulated run failed')
             res = {'x': got['x'], 'down_mm': got['down_mm'], 'up_mm': got['done'] - got['down_mm'], 'lifts': got['lifts']}
+            if got.get('head'):      # enough to work out a whole job from, without simulating it again
+                res.update(head=got['head'], tail=got['tail'], shift=list(room_shift(name)))
         except Exception as e:  # noqa: BLE001
             res = {'error': str(e)[:200], 't': time.time()}
         with est_cv:
@@ -1306,6 +1328,32 @@ def est_worker():
             est_save()
         except OSError:
             pass
+
+
+def known_job(name, layer, bounds_now, strokes):
+    """(length in mm, timing figures) of a job, from the layer's own simulation plus the marks drawn ahead of it;
+    None if that simulation cannot stand in. The engine draws in document order: marks, then art, then home."""
+    e = EST.get(est_key(name, effective(name)['tag'], layer))
+    if not e or not e.get('head') or not e.get('down_mm') or not e.get('up_mm'):
+        return None
+    off, room = reg_offset(), room_shift(name)
+    dx, dy = off[0] + room[0] - e['shift'][0], off[1] + room[1] - e['shift'][1]    # the art has moved this far since
+    (x0, y0, x1, y1), (rx, ry) = bounds_now, reach()
+    if min(x0 - dx, y0 - dy) < -EDGE or x1 - dx > rx + EDGE or y1 - dy > ry + EDGE:
+        return None          # it was clipped when simulated
+    home = (0.0, 0.0)
+    head, tail = (e['head'][0] + dx, e['head'][1] + dy), (e['tail'][0] + dx, e['tail'][1] + dy)
+    at, draw, travel = home, 0.0, 0.0
+    for pts in strokes:
+        travel += math.dist(at, pts[0])
+        draw += sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        at = pts[-1]
+    travel += math.dist(at, head) + math.dist(tail, home)
+    up = max(0.0, e['up_mm'] - math.dist(home, e['head']) - math.dist(e['tail'], home) + travel)
+    down = e['down_mm'] + draw
+    total, x = down + up, e['x']
+    return total, [x[0] * down / e['down_mm'], x[1] * up / e['up_mm'],
+                   x[2] * (e['lifts'] + len(strokes)) / max(e['lifts'], 1), x[3] * total / (e['down_mm'] + e['up_mm'])]
 
 
 def est_request(name):
@@ -1460,16 +1508,20 @@ def carriage(spot, offset):
     return x, y
 
 
+def half_mark(x, y):
+    """A mark's top and left halves (square, then arms), in carriage mm around (x, y)."""
+    a, f = swap.ARM, swap.FRAME
+    return [[(x + f, y - f), (x - f, y - f), (x - f, y + f)],      # the priming stroke comes first
+            [(x, y - a), (x, y), (x - a, y)]]
+
+
 def add_old_half(root, x, y):
     """Draw a mark's top and left halves (square, then arms), centered on carriage position (x, y), before the layer."""
     s = page_info(root)[2]
     vb = root.get('viewBox')
     minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
-    a, f = swap.ARM, swap.FRAME
-    lines = [[(x + f, y - f), (x - f, y - f), (x - f, y + f)],      # the priming stroke comes first
-             [(x, y - a), (x, y), (x - a, y)]]
     path = etree.Element(SVGNS + 'path')
-    path.set('d', ' '.join('M ' + ' L '.join('%.5f %.5f' % (minx + px / s, miny + py / s) for px, py in pts) for pts in lines))
+    path.set('d', ' '.join('M ' + ' L '.join('%.5f %.5f' % (minx + px / s, miny + py / s) for px, py in pts) for pts in half_mark(x, y)))
     path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))
     root.insert(0, path)
 
@@ -1927,7 +1979,8 @@ def overall():
     return state['pbase'] + (1 - state['pbase']) * part
 
 
-def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=None, pre=None, pre_msg=None, env=None):
+def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=None, pre=None, pre_msg=None, env=None,
+                known=None):
     def worker():
         try:
             if pre:    # first bring the head back to the home corner (pen up, relative move, no homing)
@@ -1944,22 +1997,34 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                         notify_fail(kind, state['msg'])
                         return
                     state['pos'] = (0.0, 0.0)
-            if prep:   # simulated run with no port: measures the job's total length
-                set_state(msg='Preparing the plot (measuring its length)…')
-                p0 = subprocess.Popen(prep, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
-                set_state(proc=p0)
-                out0, _ = p0.communicate()
-                tot = read_json(PROG_TOTAL)
+            if prep:   # the job's total length: known already, or from a simulated run with no port
+                while est_running[0] and state['busy'] == kind:     # a measurement under way finishes first
+                    set_state(msg='Finishing the measurement of the drawing…')
+                    time.sleep(0.25)
                 with lock:
-                    if state['busy'] != kind:   # aborted meanwhile
+                    if state['busy'] != kind:
                         return
-                    if p0.returncode != 0 or not tot or not tot.get('final'):
-                        state.update(busy=None, homed=False, proc=None, tail=(out0 or '')[-600:],
-                                     msg='%s: could not prepare the plot. Re-home before plotting.' % fail_msg)
-                        notify_fail(kind, state['msg'])
+                    got = known() if known else None
+                if not got:
+                    set_state(msg='Preparing the plot (measuring its length)…')
+                    p0 = subprocess.Popen(prep, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+                    set_state(proc=p0)
+                    out0, _ = p0.communicate()
+                    tot = read_json(PROG_TOTAL)
+                    with lock:
+                        if state['busy'] != kind:   # aborted meanwhile
+                            return
+                        if p0.returncode != 0 or not tot or not tot.get('final'):
+                            state.update(busy=None, homed=False, proc=None, tail=(out0 or '')[-600:],
+                                         msg='%s: could not prepare the plot. Re-home before plotting.' % fail_msg)
+                            notify_fail(kind, state['msg'])
+                            return
+                    got = float(tot['done']), tot.get('x')
+                with lock:
+                    if state['busy'] != kind:
                         return
-                    state.update(ptotal=float(tot['done']), started=time.time(), baseline=None, last=None,
-                                 msg=run_msg or state['msg'], tx=tot.get('x'), watch=timing.Watch(TIMING))
+                    state.update(ptotal=got[0], started=time.time(), baseline=None, last=None,
+                                 msg=run_msg or state['msg'], tx=got[1], watch=timing.Watch(TIMING))
                     if state['tx'] and not state['pbase']:
                         state['est'] = int(timing.predict(TIMING.coef, state['tx']))
                 try:
@@ -1987,6 +2052,9 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
                     if d.get('first'):
                         secs, work = state['before']
                         state['before'] = (secs + d['t'] - d['first'], timing.plus(work, d['x']) if work else d['x'])
+                    if state['ptotal'] > 0:      # what is left is the whole less what was sent: no need to simulate it
+                        state['rest'] = (max(0.0, state['ptotal'] - d.get('done', 0.0)),
+                                         timing.minus(state['tx'], d.get('x') or [0] * 4) if state['tx'] else None)
                     state.update(pbase=overall(), busy=None, pausing=False, paused=True, proc=None, homed=False, tail=tail,
                                  msg='Paused. Press Resume to continue (do not move the head by hand), or Abort to give up.')
                     return
@@ -2055,14 +2123,16 @@ def do_plot(name, key, multi=False, mark=False):
         return False, 'Blocked: ' + '; '.join(lay['why'])
     room = room_view(name)
     root = job_root(name, key)
-    spot = None
+    spot, strokes = None, []
     if multi and mark and not swap.ready_marks(d):       # one per seating, drawn before the layer
         free = swap.free_spots(d)
         if not free:
             return False, 'The gauge is full: move it, or change the paper under it and press New sheet or New scrap.'
         spot = free[0]
         try:
-            add_old_half(root, *carriage(spot, reg_offset()))
+            at = carriage(spot, reg_offset())
+            add_old_half(root, *at)
+            strokes = half_mark(*at)
         except ValueError as e:
             return False, str(e)
     start = start_mark()
@@ -2070,6 +2140,7 @@ def do_plot(name, key, multi=False, mark=False):
         if not start['ok']:
             return False, "The start mark is past the pen's reach: move or remove it."
         add_start(root, start)
+        strokes = [start_points(start)] + strokes
     job = os.path.join(JOBS, 'job.svg')
     etree.ElementTree(root).write(job)
     with lock:
@@ -2077,13 +2148,11 @@ def do_plot(name, key, multi=False, mark=False):
             return False, 'busy: %s' % state['busy']
         if prep_running[0]:
             return False, 'Still preparing a drawing with vpype: try again in a moment.'
-        if est_running[0]:
-            return False, 'Still calculating a time estimate (a few seconds): try again in a moment.'
         e = EST.get(est_key(name, effective(name)['tag'], key))
         state['est'] = int(est_seconds(e)) if e and 'error' not in e else None
         state.update(busy='plot', started=time.time(), ran=0, homed=False, tail='', ptotal=0.0, pbase=0.0,
                      baseline=None, last=None, pause_t=None, fail_sent=False, ms=set(), job={'file': name, 'layer': key},
-                     tx=None, before=(0.0, None), watch=None,
+                     tx=None, before=(0.0, None), watch=None, rest=None,
                      msg='Preparing the plot…')
     for f in (PROG, PROG_TOTAL):
         try:
@@ -2105,6 +2174,7 @@ def do_plot(name, key, multi=False, mark=False):
                 pre=back_to_origin(),
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '--quiet', '-f', SETTINGS],
                 run_msg='Plotting %s, layer %s…' % (name, key),
+                known=lambda: known_job(name, key, lay['bounds'], strokes),
                 on_ok=lambda: plot_ok(name, key),
                 fail_msg='Plot failed')
     return True, 'plotting'
@@ -2161,6 +2231,7 @@ def do_resume():
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-m', 'res_plot', '-o', job, '--quiet', '-f', SETTINGS],
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '-m', 'res_plot', '--quiet', '-f', SETTINGS],
                 run_msg='Resuming %s, layer %s…' % (j.get('file'), j.get('layer')),
+                known=lambda: state.get('rest'),
                 env=dict(os.environ, PLOTMASTER_START='%s,%s' % tuple(at)),
                 on_ok=lambda: plot_ok(j.get('file'), j.get('layer')),
                 fail_msg='Resume failed')
@@ -2344,6 +2415,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, fs)
             elif u.path == '/api/layers':
                 self.send(200, info_for(q.get('file')))
+                LOOKING[0] = q.get('file')
+                measure_ahead()
             elif u.path == '/api/swap':
                 self.send(200, swap_view(q.get('file')))
             elif u.path == '/api/ink':

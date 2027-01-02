@@ -452,7 +452,7 @@ function updatePlot() {
   $('plotalt').textContent = multi ? 'Plot' : 'Multi-pen plot';
   $('plotalt').disabled = locked() || !ready;      // choosing only changes what the button does
   $('plotmore').disabled = !ready || locked();
-  $('plotnote').textContent = inWizard() || multi || locked() ? '' : why;     // while busy, Status already says so
+  $('plotnote').textContent = inWizard() || multi || locked() ? '' : why || measuring();     // while busy, Status already says so
   jobButtons();
   const off = info && !inWizard() && !locked() && (info.offset[0] || info.offset[1]);
   const t = off ? 'Plots are shifted ' + info.offset[0] + ', ' + info.offset[1] + ' mm (a pen offset). <a class="lnk">clear</a>' : '';
@@ -463,6 +463,8 @@ function jobButtons() {      // only the buttons that apply are shown; Pause, Re
   $('jobbtns').style.display = [...$('jobbtns').children].some(c => c.style.display !== 'none') ? '' : 'none';
 }
 const BUSY = {plot: 'A plot is running.', home: 'The head is homing.', abort: 'Cancelling the plot.', penup: 'Lifting the pen.', swap: 'The head is moving for the pen swap.'};
+// the layer is still being simulated: a plot started now waits for it, with the pen already out
+const measuring = () => { const e = est[layer]; return e && (e.status === 'calculating' || e.status === 'queued') && !st.busy ? 'Still measuring this layer: a plot started now waits until that is done. Leave the cap on.' : ''; };
 function whyNoPlot(lay) {
   if (st.offline) return 'No answer from Plotmaster.';
   if (st.paused) return 'A plot is paused: Resume or Cancel it first.';
@@ -923,7 +925,7 @@ function screen() {
     const last = info.layers.length > 1 && info.layers.every(l => l.key === layer || sw.drawn.includes(String(l.key)));
     const mark = markChoice === null ? !last : markChoice;
     return head(sw.flow === 'ready' ? held + ' is lined up' : 'Plot with ' + held) +
-      btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, 'primary', !!why) + note(why) +
+      btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, 'primary', !!why) + note(why || measuring()) +
       (sw.ready ? note('A mark from ' + held + ' is already down.') : '<label class="chkline"><input type="checkbox" id="sw_mark"' + (mark ? ' checked' : '') + '> Draw registration mark</label>') +
       note(gaugeNote()) +
       btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw) +

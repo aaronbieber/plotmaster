@@ -4,7 +4,7 @@
 It also adds up what those commands should take, for the time estimate (`x` in the progress file, cumulative):
 seconds of pen-down and pen-up travel (length / feed rate), seconds of pen lifting (height change / pen rate, plus
 dwells) and the number of moves. All of it is read from the commands, so it follows the machine and its settings.
-`first` is when the first X/Y move was sent.
+`first` is when the first X/Y move was sent; `head` and `tail` are where the drawing starts and ends (page mm).
 
   plotrun.py [--fake] PROGRESS_FILE [idrawcli args...]
 
@@ -29,7 +29,7 @@ PEN = re.compile(rb'G1G90 Z([\d.]+)(?:F([\d.]+))?')
 FEED = re.compile(rb'G1 ?F([\d.]+)')
 DWELL = re.compile(rb'G4 P([\d.]+)')
 x = [0.0, 0.0, 0.0, 0]        # s drawing, s travelling, s lifting, moves
-use = {'down_mm': 0.0, 'lifts': 0, 'feed': 0.0, 'z': None, 'first': None}
+use = {'down_mm': 0.0, 'lifts': 0, 'feed': 0.0, 'z': None, 'first': None, 'head': None, 'tail': None}
 pos = [float(v) for v in (os.environ.get('PLOTMASTER_START') or '0,0').split(',')]
 pen = {'down': False}
 heights = {'pen_pos_up': 60.0, 'pen_pos_down': 30.0}      # the engine's own defaults; the settings file overrides
@@ -47,7 +47,8 @@ def save(final=False):
     tmp = PROG + '.tmp'
     with open(tmp, 'w') as f:
         json.dump({'done': round(done[0], 2), 'pos': [round(v, 2) for v in pos], 'lines': done[1], 'final': final, 'fake': FAKE, 't': time.time(),
-                   'x': [round(v, 3) for v in x], 'first': use['first'], 'down_mm': round(use['down_mm'], 1), 'lifts': use['lifts']}, f)
+                   'x': [round(v, 3) for v in x], 'first': use['first'], 'down_mm': round(use['down_mm'], 1), 'lifts': use['lifts'],
+                   'head': use['head'], 'tail': use['tail']}, f)      # where the pen first and last drew
     os.replace(tmp, PROG)
 
 
@@ -67,6 +68,9 @@ def count(data):
             was = tuple(pos)
             pos[0] -= float(m.group(2))
             pos[1] -= float(m.group(1))
+            if pen['down']:
+                use['head'] = use['head'] or [round(v, 3) for v in was]
+                use['tail'] = [round(v, 3) for v in pos]
             if TRACE and pen['down']:
                 TRACE.write('%.2f %.2f %.2f %.2f\n' % (was + tuple(pos)))
         z = PEN.match(c)

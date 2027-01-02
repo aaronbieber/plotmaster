@@ -60,7 +60,8 @@ if fake:
     ns = {}
     exec(open(a[a.index('-f') + 1]).read(), ns)
     json.dump({'done': 100.0, 'lines': 3, 'final': True, 'fake': True, 't': 0, 'x': [100.0 * 2000 / ns['speed_pendown'], 10, 5, 50],
-               'first': 0, 'down_mm': 60.0, 'lifts': 10}, open(f, 'w')); sys.exit(0)
+               'first': 0, 'down_mm': 60.0, 'lifts': 10,
+               **({'head': [20, 20], 'tail': [100, 100]} if os.path.exists(T + '/head') else {})}, open(f, 'w')); sys.exit(0)
 if os.path.exists(T + '/fail'):
     print('Error: boom'); sys.exit(1)
 if os.path.exists(T + '/slow'):
@@ -556,6 +557,32 @@ try:
     check('art near the ink color is shown in another', b'#ff7800' not in p and b'orange' not in p and p.count(b'#7b2d8e') == 2
           and b'#ff0000' in p and b'#008800' in p, p)
     os.remove(DRAW + '/o.svg')
+
+    # a job is worked out from the drawing's own simulation: Plot and Resume do not simulate it again
+    open(T + '/head', 'w').close()
+    shutil.copy(DRAW + '/t.svg', DRAW + '/k.svg')
+    J('/api/layers?file=k.svg')          # loading the drawing is enough to start it
+    for _ in range(100):
+        if all(e['status'] == 'done' for e in J('/api/estimate?file=k.svg')[1].values()):
+            break
+        time.sleep(0.2)
+    sims = lambda since: [l for l in calls()[since:].splitlines() if 'PLOTRUN --fake' in l and 'jobs/job.svg' in l]
+    J('/api/home', {}); idle()
+    at = len(calls())
+    open(T + '/slow', 'w').close()
+    c, r = J('/api/plot', {'file': 'k.svg', 'layer': '1'})
+    time.sleep(3)      # the stand-in reports 60 mm after 2 s
+    total = J('/api/status')[1]['progress']['total_mm']
+    check('plot starts on the known length, without simulating', c == 200 and not sims(at) and total == 100, (r, total, sims(at)))
+    check('pause', J('/api/pause', {})[0] == 200)
+    idle()
+    os.remove(T + '/slow')
+    at = len(calls())
+    J('/api/resume', {})
+    s = idle()
+    check('resume takes what was left, without simulating', s['homed'] and not sims(at) and 'res_plot' in calls()[at:]
+          and abs(s['progress']['total_mm'] - (total - 60)) < 0.2, (s, total, sims(at)))
+    os.remove(T + '/head')
 
     # vpype, with a stand-in that copies its input
     stub = os.path.join(T, 'vpype')

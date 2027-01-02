@@ -341,6 +341,10 @@ own death or a power loss; poll `/api/status` from Home Assistant for that if it
   to fit your machine without any tuning. **Time left** is the model's figure for the rest of the plot, scaled by how
   this plot has run so far compared with the model (a pause does not reset this). Acceleration is not modeled directly,
   so after changing `accel` the factors take a few plots to follow.
+- **No wait at Plot or Resume:** each layer of the drawing on the page is simulated in the background as soon as it is
+  loaded (and again after a layout or machine-settings change). At **Plot**, the start mark, the multi-pen mark, the
+  pen offset and the travel between them are added to those figures by arithmetic; at **Resume**, what was already sent
+  is taken off. A plot started before the simulation is done waits for it.
 - **Failure detection:** a thread checks every 5 s while a plot runs: the serial device node changing (a USB reset) or
   disappearing, no moves sent for 20 s, or a pause not finishing in 20 s. It warns (a red bar, an "Error" state, a
   notification); it never kills the plot. You decide with **Cancel**.
