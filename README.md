@@ -17,8 +17,8 @@ maker's, not reimplemented. Plotmaster adds the workflow around it:
 - **Tiling:** several copies of one drawing on a sheet, each layer gathered across all copies, so each pen is fitted once and
   the paper stays put.
 - **vpype** (optional): paths merged, simplified and reordered before plotting.
-- **Pen swap** alignment for multi-pen pieces: a mark you drag into place, a pen x/y offset, *Draw mark* and
-  *Move to mark* (no homing) to line the next pen up with the first.
+- **Multi-pen plot:** guided steps that draw a small mark with each pen, let you line the next pen up against it and
+  remember each pen's offset (no homing).
 - **Notifications** by webhook (Home Assistant, ntfy, anything that takes JSON): layer or plot complete, plot failed or
   stalled, homing failed, progress milestones.
 - **Failure detection:** a watcher reports a USB reset or a stalled plot even when nobody has the page open.
@@ -30,7 +30,7 @@ family are untested; see [What is not verified](#what-is-not-verified).
 
 ## Contents
 [Requirements](#requirements) · [Get the engine](#get-the-engine) · [Install](#install) · [The engine patches](#the-engine-patches) · [Configuration](#configuration) · [Using it](#using-it) ·
-[Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Pen swap](#pen-swap) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
+[Tiling and vpype](#tiling-and-vpype) · [Start mark](#start-mark) · [Multi-pen plot](#multi-pen-plot) · [Notifications](#notifications) · [How it works](#how-it-works) · [API](#api) ·
 [Files](#files-and-data) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Security](#security) ·
 [License](#license)
 
@@ -173,7 +173,7 @@ heights in small steps with the head clear of the paper. The other values in the
 1. **Home** (Connection panel) moves the head to the top-left corner. Do this after power-up and after any abort or
    error; the page tells you when it is needed. Tape the paper with its top-left corner at that spot.
 2. **Pick a file** in the Files panel. The newest is selected at first; your choice of file and layer is remembered in the
-   browser. The State panel lists the layers, the page size and an approximate plot time per layer.
+   browser. The Status panel lists the layers, the page size and an approximate plot time per layer.
 3. **Pick a layer** and press **Plot**. Put the right pen in first: it starts at once.
 4. **Pause** stops after the current move and lifts the pen (do not move the head by hand); **Resume** continues exactly
    where it stopped; **Cancel** kills the job, resets the board and lifts the pen, after which you must Home again.
@@ -193,13 +193,13 @@ Tick **Enable tiling** (off by default) in the **Layout** panel to set columns, 
 With more than one place (or a turn) the copies are laid out on an A3 landscape sheet (420 x 297 mm), and layer 1 of
 every copy becomes one layer, and so on. Copies past the pen's reach are outlined in red and block the layer. The source
 SVG is never changed. Art outside every layer of a layered drawing would be plotted with every pen; the panel warns.
-With no gap, neighboring borders are drawn twice. The mark and pen offset belong to the plotter, not
-to a drawing or layout.
+With no gap, neighboring borders are drawn twice. The start mark and pen offset belong to the plotter,
+not to a drawing or layout.
 
 **vpype** is found at `~/.local/share/plotmaster/vpype`, in the engine environment or on `PATH` (`install.sh --vpype` installs
 it). **Settings, Drawing preparation** holds the path override, the commands (default
 `linemerge linesimplify reloop linesort`), the on/off default, the tiling defaults and a test button. It runs only while
-the plotter is idle, and Plot, Move and Test wait for it. Prepared sheets are cached in `prepared/` in the cache folder.
+the plotter is idle, and Plot and Test wait for it. Prepared sheets are cached in `prepared/` in the cache folder.
 
 ## Paper and the preview
 The **Layout** panel's **Paper** list (US and ISO sizes, Super B, 12 x 12 in, or Custom; landscape or portrait) says what is
@@ -214,7 +214,7 @@ the preview shows them (the engine would otherwise turn or clip them).
 edges. Like the paper it is one setting for the plotter; the default is 0. (The X and Y margins under **Settings,
 Machine** are different: they are what the head cannot reach at the far ends.)
 
-The preview draws the pen swap and start marks shifted by the pen offset, where they will be inked.
+The preview draws the multi-pen and start marks shifted by the pen offset, where they will be inked.
 
 **Show start/end**, above the preview, puts a green dot where the first stroke starts and a smaller red dot where the
 last one ends, so both show when they are the same point. The start mark is not counted.
@@ -222,45 +222,43 @@ last one ends, so both show when they are the same point. The start mark is not 
 ## Start mark
 
 Some pens dry at the tip while you swap or adjust them, so the first lines come out blank. In the **Start mark** panel
-(under Layout), press **Place start mark** and drag the green circle onto a piece of scrap. From then on every plot
+(under Layout), press **Add start mark** and drag the spiral in the preview onto a piece of scrap. From then on every plot
 begins with that spiral, in the same job, so the pen goes straight from it to the drawing. **Turns** and **Size** (diameter,
 mm; 5 and 10 to start) shape it. There is one for the plotter; **remove mark** turns it off. It is a fixed spot: the paper
 margin does not move it, the pen offset does (as it does the drawing), and it may sit off the paper. A resumed plot does not repeat it.
 
-## Pen swap
+## Multi-pen plot
 For multi-pen pieces the pen tip sits at a slightly different place for each pen, so layers drawn with different pens
-land a little apart. The **Pen swap** panel measures that and shifts the plot's coordinates to cancel it. Tolerance is about 1 mm;
-the method is by eye, so expect nothing finer.
+land a little apart. A multi-pen plot measures that and shifts the plot's coordinates to cancel it. Tolerance is about
+1 mm; the method is by eye, so expect nothing finer.
 
-In the **Pen swap** panel, under the preview beside Layout:
-- **Place mark** puts a cross on the preview. Drag it anywhere the pen reaches; it does not have to be on the paper, so a
-  scrap sheet beside a full page works. It saves each time you let go. There is one mark for the plotter; it is not part
-  of any drawing or layer and is never plotted on its own.
-- **X and Y offset** (mm; x to the right, y down the page) describes the pen that is fitted. It moves **whatever is
-  plotted next**, any file and any layer, and the mark, until you change it. Set it back to 0 for your reference pen.
-- **Draw mark** draws a 10 mm cross at the mark plus the offset with the pen now fitted, then stops over its center with the pen **up**, ready for a pen swap
-  (the height you clamp a new pen at matters).
-- **Move to mark** moves to the mark plus the offset and lowers the pen to just above the paper. No homing.
+Open the arrow beside **Plot** and choose **Multi-pen plot** (a drawing remembers this), then press the button, which
+now reads **Multi-pen plot**. The arrow only chooses; the button acts. The Status panel then shows one step at a time:
+
+1. **Place the calibration gauge**, the blue box on the preview: anywhere the pen reaches, on or off the paper.
+2. **Name the pen in the holder** (pick a saved one or type a new one; up to three per drawing).
+3. **Plot** a layer. Before the layer (and after the start mark) the pen draws the top and left arms of an 8 mm cross in
+   the gauge. This *mark* is drawn once each time a pen is clamped. You can also draw a spare while the pen is still in.
+4. **Swap pen**, change the pen and name it. The head hovers over the mark while you nudge it over the center.
+5. **Draw the other half**, or accept the position without drawing. If the halves are off, tap the way the new one
+   missed; with a spare mark it draws again, without one the correction is taken unchecked. **Undo** restores the
+   previous offset until the next plot.
+6. Plot the next layer. On a **new sheet**, Plotmaster suggests the last sheet's order reversed (or the same order), so
+   you start with the pen already in.
+
+Only ink and taking a pen out cannot be undone; **Leave multi-pen** is there at every step. The preview draws the marks
+as their real lines, and they stay where they were drawn when you move the gauge; **Clear marks** (under **Pens and
+gauge**) forgets them when the scrap has changed. The step is saved, so a reload or a restart resumes it (press Home
+first after a restart). One connection is held while nudging and let go before a plot or Home and after 5 idle minutes.
+Times are logged to `swap.log` in the state folder.
 
 **Which way is positive.** X counts to the preview's right and Y down it. If you stand somewhere that makes this awkward,
 tick **Invert x** or **Invert y coordinate for pen swap** under **Settings, Pen swap**. With the home corner at your near
-right, inverting only X gives positive X to your right and positive Y away from you. The settings change how the offset
-is entered and shown, not what is plotted or where the mark is.
+right, inverting only X gives positive X to your right and positive Y away from you. The settings change how the arrows
+and offsets read, not what is plotted.
 
-While waiting, the pen is held about 2 mm above its down height (how far that is above the paper depends on how the pen
-is clamped). Pen up, Plot, Home or another pen swap button raises it first.
-
-To align a new pen: draw the mark with the first pen; fit the next pen and press **Move to mark**; adjust
-the offsets and move again until the tip is over the cross; then **Draw mark** to check. The numbers are the pen's total
-shift, not a correction: if the new cross lands 1.5 mm right of the first, enter the old x minus 1.5. With scrap paper,
-**Move to mark** first shows where the cross will land.
-
-How it moves without homing: the server tracks the head position (home and a finished plot leave it at 0, 0; a move or a
-drawn mark leaves it at the target; an abort, a failure or a restart forget it, and the page asks for Home). The engine
-believes it is at 0, 0 whenever the board resets, so `tools/regmove.py` writes the tracked position into the engine's
-position records and asks for an absolute move; only the difference is sent. A plot first returns the head to the home
-corner (pen up). The reset also loses the pen height, so the process that lowers the pen stays connected until it has
-raised it again.
+While hovering, the pen is held about 2 mm above its down height (how far that is above the paper depends on how
+the pen is clamped). Pen up, Plot and Home raise it first.
 
 ## Notifications
 The gear in the top bar opens **Settings**. Its top part, **Machine**, holds the speeds and pen-lift values (below). The rest is a webhook address and toggles for the events. The page does not know what
@@ -270,7 +268,7 @@ receives it; it posts JSON.
 |---|---|---|
 | `complete` | on | A layer or plot finished: "drawing.svg, layer 1 is done (plot time 4:05)." |
 | `failed` | on | The engine failed, the plotter stopped sending (20 s), the USB device reset or vanished, or a pause did not complete. Once per job. Cancel by you sends nothing. |
-| `homing` | off | Homing, a move to the mark or drawing the mark failed. |
+| `homing` | off | Homing failed. |
 | `milestone` | off | A plot reaches 25, 50 and 75 %. |
 | `test` | always | The **Send test** button. |
 
@@ -314,7 +312,7 @@ own death or a power loss; poll `/api/status` from Home Assistant for that if it
 - **Server:** `server/server.py`, a threaded standard-library HTTP server (no framework). The page is one file,
   `web/index.html`, read at start (so changing it needs a restart), and it polls `/api/status` every 1.5 s.
 - **Jobs:** to plot a layer, the server writes a copy of the SVG with the other layers hidden, shifted by the pen's
-  offset, with the origin mark added first if this layer carries it. The engine is run on that copy:
+  offset, with the multi-pen mark and the start mark drawn first when there are any. The engine is run on that copy:
   `idrawcli job.svg -o job.svg -f settings`. `-o` saves the progress in the job file so **Resume** (`-m res_plot`) can
   continue; **Pause** is SIGINT to the engine.
 - **Progress:** `tools/plotrun.py` wraps the engine's `main()` and counts the length of every `G1G91X..Y..` move written to
@@ -344,33 +342,33 @@ JSON over HTTP; `POST` bodies are JSON. Errors are `409` with `{"ok": false, "me
 | Method and path | Purpose |
 |---|---|
 | `GET /` , `/logo.svg` | The page, the logo |
-| `GET /api/status` | State: `busy` (`home`, `plot`, `abort`, `penup`, `move`, `test` or null), `homed`, `paused`, `pausing`, `msg`, `job`, `progress`, `eta`, `plot_time`, `est_total`, `alert`, `pos`, `port` |
+| `GET /api/status` | State: `busy` (`home`, `plot`, `abort`, `penup`, `swap` or null), `homed`, `paused`, `pausing`, `msg`, `job`, `progress`, `eta`, `plot_time`, `est_total`, `alert`, `pos`, `port` |
 | `GET /api/files` | Drawings, newest first: `name`, `mtime`, `size`, `layers` |
-| `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the pen swap `mark`; the reach limits |
+| `GET /api/layers?file=` | Layers with `bounds`, `ok`, `why`, `offset`; page size; the reach limits |
 | `GET /api/estimate?file=` | Per layer: `status` (`queued`, `calculating`, `done`, `error`), `seconds`, lengths, lifts |
 | `POST /api/layout` `{file, rows, cols, copies, margin, gap, rotate, optimize}` or `{file, reset: true}` | Save a drawing's layout |
 | `POST /api/settings/vpype` `{vpype_path?, pipeline?}` | Try vpype |
 | `GET /api/ends?file=&layer=` | Where the first stroke starts and the last one ends, in preview mm (no `layer`: the whole drawing) |
-| `GET /api/preview?file=&layer=` | The layer as it will plot (shifted, with the mark) as SVG |
+| `GET /api/swap?file=`, `POST /api/swap` `{file, action}` | The multi-pen step, pens, gauge and marks; `action`: `enter`, `leave`, `box`, `accept_gauge`, `holder`, `swap`, `pulled`, `picked`, `nudge`, `draw_new`, `accept`, `correct`, `undo`, `new_sheet`, ... |
+| `GET /api/preview?file=&layer=` | The layer as it will plot (shifted) as SVG |
 | `GET /api/settings` | Notification and machine settings (address masked; each machine value with its file value and range) |
 | `POST /api/home`, `/api/penup`, `/api/pause`, `/api/resume`, `/api/abort` | Machine actions |
-| `POST /api/plot` `{file, layer}` | Plot a layer (needs Home; refused if blocked or busy) |
-| `POST /api/reg/mark` `{x, y}` or `{remove: true}` | Place or remove the mark |
+| `POST /api/plot` `{file, layer, multi?, mark?}` | Plot a layer (needs Home; refused if blocked or busy); `multi` is a multi-pen step, `mark` draws its mark first |
 | `POST /api/reg/start` `{x, y}`, `{turns, size}` or `{remove: true}` | Place, shape or remove the start mark |
-| `POST /api/reg/offset`, `/api/reg/move`, `/api/reg/draw` `{file, layer, x, y}` | Save the pen offset; move to the mark; draw the mark (the last two save the offset first) |
+| `POST /api/reg/offset` `{file, layer, x, y}` | Save the pen offset |
 | `POST /api/settings` `{url?, clear_url?, page_url?, events?, machine?, machine_reset?}` | Save the webhook address, toggles and machine values (`machine`: name to number; refused with 409 while a plot is running or paused, or if out of range) |
 | `POST /api/settings/test` | Send a test message |
 
 ## Files and data
-Source (this folder): `server/server.py`, `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
-`regmove.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
+Source (this folder): `server/server.py` (with `layout.py` for tiling and `swap.py` for multi-pen), `web/index.html` and `web/plotmaster.svg`, `tools/` (`plotrun.py`, `estimate.py`,
+`regmove.py`, `penhelper.py`, `fakeboard.py`, `patch_engine.py`), `config/`, `deploy/` (systemd unit, env example, Samba share), `install.sh`, `tests/`.
 
 Your files follow the XDG folders:
 
 | Folder | Holds | If deleted |
 |---|---|---|
 | `~/.config/plotmaster/` | `plotmaster.env`, the two engine settings files, `settings.json` (webhook and values saved on the page, mode 600) | settings are lost |
-| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (marks and pen offset), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
+| `~/.local/state/plotmaster/` | `jobs/` (the current job, needed to resume), `registration.json` (start mark and pen offset), `swap.json` (multi-pen: pens, gauge, marks, step), `layouts.json` (tiling per drawing), `plots.log`, `notify.log` | alignment, layouts and history are lost |
 | `~/.cache/plotmaster/` | `estimates.json`, `prepared/` (tiled and optimized copies), generated `engine-*.py` | rebuilt as needed |
 | `~/.local/share/plotmaster/` | the engine environment (and vpype) | run `install.sh --engine` again |
 
@@ -380,8 +378,7 @@ Drawings stay where they are; Plotmaster never writes to the drawings folder.
 `python3 tests/sandbox_test.py` (needs `lxml`; run it with the engine's Python or any Python that has it). `python3 tests/patch_test.py` tests the
 engine patch script against stand-in files. It starts the
 real server against stand-in engine and vpype scripts and a fake webhook receiver and checks: limits and shifted
-bounds, the mark and pen offset, moves from the tracked position, drawing the mark and hovering, plotting with an offset
-first, estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
+bounds, the pen offset, the start mark, the multi-pen steps (cancel and restart included), estimates, and every notification event including an unattended stall (takes about 45 s). It does not test real
 motion, the engine, or the page in a browser.
 
 On a machine with a real serial device (such as the Pi), the helpers also run against the real engine with a simulated
@@ -409,7 +406,7 @@ full, but treat it as a password.
 ## What is not verified
 - Models other than the iDrawHome A3 (the shipped limits and the 295 mm homing fix are that machine's).
 - The pen's reach at the left, top and bottom edges (only the right edge was measured, with a pen).
-- Pen swap accuracy below about 1 mm; the engine's step resolution was not measured.
+- Multi-pen alignment accuracy below about 1 mm; the engine's step resolution was not measured.
 - The time model on drawings with very long pen-up travel; it is fitted to three plots.
 - Whether a service restart in the middle of a plot kills it (it is assumed to: the plot is a child of the service).
 - The page in a browser other than the author's; it uses CSS `@property`, which needs a current Chrome, Edge, Safari or

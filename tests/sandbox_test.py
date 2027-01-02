@@ -4,8 +4,7 @@
   python3 tests/sandbox_test.py          (needs lxml; svgelements is optional)
 
 It starts the real server in a temporary folder with stub tools (they only log what they were asked to do), a
-fake webhook receiver, and checks: layers and limits, registration marks and offsets, moves without homing,
-the test mark, plotting with a shifted layer, progress and time estimates, and every notification event.
+fake webhook receiver, and checks: layers and limits, the pen offset, the start mark, multi-pen plotting, plotting with a shifted layer, progress and time estimates, and every notification event.
 Not covered: real motion, the engine itself, and the page in a browser.
 """
 import json, os, shutil, site, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
@@ -32,10 +31,24 @@ def log(t):
     open(%r, 'a').write(t + '\\n')
 log('REGMOVE ' + ' '.join(sys.argv[1:]))
 print('moved to')
-if '--hover' in sys.argv:
-    print('hovering', flush=True)
-    sys.stdin.readline()
-    log('RAISED')
+''' % LOG)
+write(TOOLS + '/penhelper.py', '''import sys
+def log(t):
+    open(%r, 'a').write(t + '\\n')
+x, y = sys.argv[1:3]
+log('HELPER ' + x + ' ' + y)
+print('ready', flush=True)
+for line in sys.stdin:
+    w = line.split()
+    log('CMD ' + line.strip())
+    if w[0] == 'quit':
+        break
+    if w[0] in ('go', 'hover'):
+        x, y = w[1], w[2]
+    else:
+        x, y = w[-2], w[-1]
+    print('ok', x, y, flush=True)
+log('GONE')
 ''' % LOG)
 write(TOOLS + '/estimate.py', 'import json\nprint(json.dumps({"down_m": 1.0, "up_m": 0.5, "lifts": 10, "engine_s": 5}))\n')
 write(TOOLS + '/plotrun.py', '''import sys, json, os, time
@@ -146,24 +159,8 @@ try:
     check('logo served', b'<svg' in call('/logo.svg')[1])
     i = J('/api/layers?file=t.svg')[1]
     check('two layers, layer 2 within limits', len(i['layers']) == 2 and i['layers'][1]['ok'], i)
-    check('mark rejected near the edge', J('/api/reg/mark', {'x': 2, 'y': 150})[0] == 409)
-    J('/api/reg/mark', {'x': 200, 'y': 150})
-    check('move refused before homing', J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': 0, 'y': 0})[0] == 409)
     J('/api/home', {}); s = idle()
     check('homed at 0,0', s['homed'] and s['pos'] == [0.0, 0.0], s)
-    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': 1.5, 'y': -2}); s = idle()
-    check('moved to mark + offset', s['pos'] == [201.5, 148.0], s['pos'])
-    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); s = idle()
-    check('moved again from the tracked position', 'REGMOVE 201.500 148.000 199.000 153.000' in calls(), calls())
-    check('pen left waiting, lowered in a live session', calls().count('RAISED') == 1, calls())
-    J('/api/reg/draw', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); s = idle()
-    check('draw: from where it is, ends over the center with the pen up', 'REGMOVE 199.000 153.000 199.000 153.000 --draw 5\n' in calls()
-          and s['pos'] == [199.0, 153.0] and s['homed'] and s['msg'].startswith('Mark drawn'), s)
-    check('previous hover was raised first, and drawing leaves none', calls().count('RAISED') == 2, calls())
-    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); idle()
-    J('/api/penup', {}); s = idle()
-    check('pen up lets go of the hover', calls().count('RAISED') == 3 and s['homed'] and s['msg'] == 'Pen raised.', s)
-    J('/api/reg/move', {'file': 't.svg', 'layer': '2', 'x': -1, 'y': 3}); idle()
     J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
     J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
     plain = open(DATA + '/jobs/job.svg').read()
@@ -184,13 +181,9 @@ try:
     check('plot of a blocked layer refused', J('/api/plot', {'file': 't.svg', 'layer': '2'})[0] == 409)
     check('offset beyond 50 mm refused', J('/api/reg/offset', {'file': 't.svg', 'layer': '2', 'x': 99, 'y': 0})[0] == 409)
     J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': -1, 'y': 3})
-    J('/api/reg/move', {'file': 't.svg', 'layer': '1', 'x': -1, 'y': 3}); idle()
-    before = calls().count('RAISED')
     J('/api/plot', {'file': 't.svg', 'layer': '1'}); s = idle()
-    check('plotting raises a waiting pen first', calls().count('RAISED') == before + 1, calls())
     job = open(DATA + '/jobs/job.svg').read()
-    check('plot returned home first and the job is shifted', 'REGMOVE 199.000 153.000 0 0' in calls() and 'translate(-1.00000,3.00000)' in job)
-    check('the mark is never added to a layer', 'M 195.0000' not in job and J('/api/layers?file=t.svg')[1]['mark'] == {'x': 200, 'y': 150})
+    check('the job is shifted', 'translate(-1.00000,3.00000)' in job)
     check('plot finished, homed again', s['homed'] and s['pos'] == [0.0, 0.0] and s['msg'].startswith('Done'), s['msg'])
     check('no start mark: nothing is added to the job', J('/api/layers?file=t.svg')[1]['start'] is None and 'style="fill:none;stroke:#000000' not in job)
     check('start mark rejected past the edge', J('/api/reg/start', {'x': 2, 'y': 100})[0] == 409)
@@ -349,11 +342,6 @@ try:
     check('the paper is checked where the ink lands, not where the carriage goes', l1['ok'] and l1['bounds'][2] > 104, l1)
     J('/api/reg/offset', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0})
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'custom', 'paper_w': 90, 'paper_h': 200})
-    check('mark may sit off the paper', J('/api/reg/mark', {'x': 100, 'y': 50})[0] == 200)
-    check('mark may not sit past the reach', J('/api/reg/mark', {'x': 406, 'y': 50})[0] == 409)
-    J('/api/home', {}); idle()
-    J('/api/reg/draw', {'file': 'c.svg', 'layer': '1', 'x': 0, 'y': 0}); s = idle()
-    check('mark draws off the paper', s['pos'] == [100.0, 50.0], s)
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a6', 'orient': 'portrait'})
     i = J('/api/layers?file=c.svg')[1]
     check('portrait paper', i['limits'] == {'x': 105, 'y': 148} and i['layers'][0]['ok'], i['limits'])
@@ -380,6 +368,130 @@ try:
     check('resetting a layout leaves the paper', J('/api/layers?file=c.svg')[1]['limits'] == {'x': 105, 'y': 148})
     J('/api/layout', {'file': 'c.svg', 'rows': 1, 'cols': 1, 'margin': 0, 'gap': 3, 'paper': 'a3', 'orient': 'landscape'})
     J('/api/layout', {'file': 'c.svg', 'reset': True})
+
+    # multi-pen plot: the gauge, marks drawn with the plot, the swap, the next sheet
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
+    J('/api/home', {}); idle()
+
+    def S(action, **kw):
+        r = J('/api/swap', dict(kw, file='t.svg', action=action))
+        idle()
+        return r
+
+    V = lambda: J('/api/swap?file=t.svg')[1]
+
+    def P(mark=True, layer='1'):
+        r = J('/api/plot', {'file': 't.svg', 'layer': layer, 'multi': True, 'mark': mark})
+        idle()
+        return r
+
+    job = lambda: open(DATA + '/jobs/job.svg').read()
+    check('plain until chosen', not V()['active'] and V()['flow'] is None and P()[0] == 409, V())
+    S('choose_multi')
+    check('choosing multi-pen changes the button, and starts nothing', V()['multi'] and not V()['active'] and V()['flow'] is None, V())
+    S('choose_plain')
+    check('and back', not V()['multi'])
+    S('enter')
+    v = V()
+    check('entering asks for the gauge, in the middle of the paper', v['flow'] == 'place' and v['box'] == {'x': 194, 'y': 132.5, 'w': 20, 'h': 30}, v)
+    S('box', x=300, y=100, w=20, h=30); S('accept_gauge')
+    check('then for the pen', V()['flow'] == 'pen' and V()['room'] == 6, V())
+    S('holder', pen='black')
+    v = V()
+    check('the first pen takes the offset in effect', v['flow'] == 'plot' and v['loaded'] == 'black' and v['pens'][0]['offset'] == [0.0, 0.0], v)
+    J('/api/reg/start', {'x': 300, 'y': 250, 'turns': 3, 'size': 10})
+    P()
+    t = job()
+    half = 'M 305.00000 101.00000 L 305.00000 105.00000 L 301.00000 105.00000'
+    check('the job is start mark, then gauge mark, then layer', half in t and t.index('M 30') < t.index(half) < t.index('id="l1"'), t[:600])
+    v = V()
+    check('the plot leaves a mark and asks what next', v['flow'] == 'done' and v['ready'] == 1 and v['marks'] == [{'x': 305, 'y': 105, 'other': None}]
+          and v['layers'] == {'1': 'black'}, v)
+    J('/api/reg/start', {'remove': True})
+    S('another'); P()
+    check('one mark per seating', half not in job() and len(V()['marks']) == 1, V())
+    S('spare')
+    check('a spare is drawn by the held pen', 'CMD halves old 4 315.000 105.000' in calls() and V()['ready'] == 2, V())
+    S('swap')
+    check('with a mark down, swap goes straight to the pen change', V()['flow'] == 'pull' and J('/api/plot', {'file': 't.svg', 'layer': '1'})[0] == 409, V())
+    S('kept')
+    check('not taken out after all', V()['flow'] == 'done')
+    S('swap'); S('pulled')
+    n = calls().count('HELPER ')
+    S('picked', pen='red')
+    v = V()
+    check('naming the new pen moves over the mark', v['flow'] == 'center' and v['swap']['hovering'] and v['swap']['new'] and 'CMD hover 305.000 105.000 2' in calls(), v)
+    J('/api/penup', {}); idle()
+    check('pen up lets go, and a new pen must be centered again', not V()['swap']['hovering'] and S('draw_new')[0] == 409 and S('accept')[0] == 409)
+    S('hover'); S('nudge', dx=1, dy=-0.25); S('nudge', dx=1, dy=0)
+    check('nudges move over one connection', 'CMD hover 307.000 104.750 2' in calls() and calls().count('HELPER ') == n + 1, calls()[-300:])
+    S('draw_new')
+    check('second half inked at the guess', 'CMD halves new 4 307.000 104.750' in calls() and V()['flow'] == 'judge', V())
+    S('correct', dx=0.5, dy=0)
+    check('a correction goes the other way, into the spare', 'CMD halves new 4 316.500 104.750' in calls(), calls()[-200:])
+    check('the preview shows the miss and the new try', [m['other'] for m in V()['marks']] == [[0.5, 0.0], [0.0, 0.0]], V()['marks'])
+    S('accept'); time.sleep(0.5)
+    v = V()
+    check('accepting saves the pen and applies its offset', v['flow'] == 'ready' and v['loaded'] == 'red' and v['pens'][1]['offset'] == [1.5, -0.25]
+          and v['undo'] and J('/api/layers?file=t.svg')[1]['offset'] == [1.5, -0.25], v)
+    check('and lets go of the port', calls().rstrip().endswith('GONE'), calls()[-200:])
+    S('undo')
+    v = V()
+    check('undo restores the offset', not v['undo'] and v['pens'][1]['offset'] is None and J('/api/layers?file=t.svg')[1]['offset'] == [0.0, 0.0], v)
+    P()
+    check('the new pen marks a fresh cell, clear of old ink', 'M 305.00000 111.00000' in job() and V()['ready'] == 1, V()['marks'])
+
+    S('new_sheet')
+    v = V()
+    check('a new sheet drops marks on the paper and suggests the reverse order', v['flow'] == 'plot' and v['marks'] == []
+          and v['suggest'] == {'layer': '1', 'pen': 'red', 'last': False}, v)
+    S('order', value='same')
+    check('or the same order', V()['suggest'] == {'layer': '1', 'pen': 'black', 'last': False}, V()['suggest'])
+    S('swap')
+    v = V()
+    check('with no mark down, swap draws one first', v['flow'] == 'pull' and len(v['marks']) == 1, v)
+    S('leave', pen='black')
+    check('leaving after the pen came out asks which is in', not V()['active'] and V()['loaded'] == 'black' and V()['multi'], V())
+    S('enter')
+    check('coming back confirms the pen; old marks are not trusted', V()['flow'] == 'pen' and V()['ready'] == 0, V())
+    S('holder', pen='black')
+    open(T + '/slow', 'w').close()
+    J('/api/plot', {'file': 't.svg', 'layer': '1', 'multi': True, 'mark': True}); time.sleep(1.5)
+    check('the start mark can be moved during a plot, not removed', J('/api/reg/start', {'x': 300, 'y': 250})[0] == 200
+          and J('/api/reg/start', {'remove': True})[0] == 409)
+    check('plotting is a step of its own', V()['flow'] == 'plotting' and V()['pending']['pen'] == 'black', V())
+    J('/api/abort', {}); idle(); os.remove(T + '/slow')
+    J('/api/reg/start', {'remove': True})
+    check('a cancelled plot asks about the mark', V()['flow'] == 'stopped', V())
+    S('mark_drawn', yes=False)
+    v = V()
+    check('no mark: back to plot, the spot stays taken', v['flow'] == 'plot' and v['ready'] == 0 and v['room'] == 4, v)
+    J('/api/home', {}); idle(); P()
+    S('swap'); S('pulled'); S('picked', pen='red'); S('nudge', dx=1, dy=0)
+
+    srv.terminate(); srv.wait(10)
+    srv = subprocess.Popen([sys.executable, ROOT + '/server/server.py'], env=env, cwd=T)
+    time.sleep(0.5)
+    v = V()
+    check('the step survives a restart', v['flow'] == 'center' and v['loaded'] == 'red' and not v['swap']['hovering'], v)
+    J('/api/home', {}); idle(); S('hover')
+    check('and goes on after Home', V()['swap']['hovering'], V())
+    S('accept'); time.sleep(0.5)
+    check('a nudged pen may be accepted without drawing', V()['flow'] == 'ready' and V()['pens'][1]['offset'] == [1.0, 0.0], V())
+    S('rename', pen='red', to='marker')
+    v = V()
+    check('a pen can be renamed', v['loaded'] == 'marker' and 'red' not in json.dumps(v['layers']) and v['pens'][1]['name'] == 'marker', v)
+    S('spare'); S('spare'); S('spare'); S('spare'); S('spare'); S('spare')
+    check('a full gauge is refused', V()['room'] == 0 and S('spare')[0] == 409, V())
+    S('clear_marks')
+    check('clearing the marks frees it', V()['room'] == 6 and V()['marks'] == [])
+    S('forget', pen='marker')
+    check('forgetting the held pen asks for another', V()['flow'] == 'pen' and V()['loaded'] is None and len(V()['pens']) == 1, V())
+    S('leave')
+    J('/api/plot', {'file': 't.svg', 'layer': '1'}); idle()
+    check('a plain plot draws no mark', 'L 305.00000 105.00000' not in job() and not V()['multi'], V())
+
+    J('/api/reg/offset', {'file': 't.svg', 'layer': '1', 'x': 0, 'y': 0})
 
     # vpype, with a stand-in that copies its input
     stub = os.path.join(T, 'vpype')

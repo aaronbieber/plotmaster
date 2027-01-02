@@ -30,6 +30,7 @@ from lxml import etree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import layout  # noqa: E402
+import swap  # noqa: E402
 
 try:
     from svgelements import Path as SEPath
@@ -108,12 +109,10 @@ SEC_PER_M_DOWN = float(_env('PLOTMASTER_SEC_PER_M_DOWN', '31.0'))   # fitted on 
 SEC_PER_LIFT = float(_env('PLOTMASTER_SEC_PER_LIFT', '0.58'))
 REF_SPEED_DOWN = float(_env('PLOTMASTER_REF_SPEED_PENDOWN', '2000'))   # speed_pendown the 31.0 s/m was fitted at; other speeds scale it
 REGMOVE = TOOLS + '/regmove.py'          # pen-up move from the tracked head position to another, no homing
+PENHELPER = TOOLS + '/penhelper.py'      # holds the port during a pen swap
 REG_FILE = os.path.join(STATE, 'registration.json')
-MARK_ARM = 5.0                          # mm each way: the registration mark is a 10 mm cross
-HOVER = 2.0                             # mm above the pen-down height that the pen waits at over the mark
-MARK_KEY = '#mark'                      # where the plotter's one mark is kept in registration.json
+HOVER = 2.0                             # mm above the pen-down height that a pen hovers at over a mark
 OFFSET_KEY = '#offset'                  # and its one x/y offset, for whatever pen is fitted
-HOLD = [None]                           # the helper process that has the pen lowered, if any
 START_KEY = '#start'                      # where the start mark is, if one is placed
 SPIRAL_KEY = '#spiral'                    # its turns and size (kept when the mark is removed)
 SPIRAL = {'turns': 5, 'size': 10.0}       # defaults; size is the diameter in mm
@@ -140,7 +139,7 @@ EDGE = 0.05      # mm: art drawn exactly on the edge is not over it
 
 lock = threading.RLock()
 state = {
-    'busy': None,        # 'home' | 'plot' | 'abort' | 'penup' | 'move' | 'draw' | None
+    'busy': None,        # 'home' | 'plot' | 'abort' | 'penup' | 'swap' | None
     'paused': False,     # a plot was paused; the job file holds its progress
     'pausing': False,    # a pause was requested, waiting for the engine to stop
     'homed': False,
@@ -664,7 +663,7 @@ def info_for(name):
     fx, fy = frame_of(name)
     base = {'file': name, 'limits': {'x': lx, 'y': ly}, 'area': {'x': rx, 'y': ry}, 'paper': {'w': pw, 'h': ph},
             'frame': {'x': fx, 'y': fy},
-            'papers': [[p[0], p[1]] for p in PAPERS], 'mark': reg_mark(), 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'shift': list(reg_offset()), 'layout': eff['layout'],
+            'papers': [[p[0], p[1]] for p in PAPERS], 'start': start_mark(), 'spiral': spiral_shape(), 'offset': shown_offset(), 'shift': list(reg_offset()), 'layout': eff['layout'],
             'tiles': eff['tiles'], 'tiled': eff['tiled'], 'optimized': eff['optimized'], 'warnings': eff['warnings'],
             'tag': eff['tag']}
     if not eff['ready']:
@@ -889,6 +888,8 @@ def monitor():
     while True:
         time.sleep(5)
         try:
+            if SWAPH[0] is not None and not state['busy'] and time.time() - SWAP_USED[0] > SWAP_IDLE_S:
+                release_helper()
             s = status()
             if state['busy'] == 'plot':
                 if s['alert']:
@@ -934,7 +935,7 @@ def settings_view():
 
 def settings_post(data):
     if 'plotter' in data or 'machine' in data or data.get('machine_reset'):
-        release_hover()
+        release_helper()
     with lock:
         if data.get('clear_url'):
             CFG['url'] = ''
@@ -1031,7 +1032,7 @@ def settings_test():
 
 # ---------------------------------------------------------------- registration
 # Both belong to the plotter and its pen, never to a drawing or a layer:
-#   the mark, a position anywhere the pen reaches, drawn only on request;
+#   the start mark, a spiral drawn before every plot;
 #   the offset (mm), which moves whatever is plotted next, to line up a pen with the one before it.
 REG = {}
 
@@ -1052,10 +1053,6 @@ def reg_save():
 def reg_offset():
     o = REG.get(OFFSET_KEY)
     return (float(o[0]), float(o[1])) if o else (0.0, 0.0)
-
-
-def reg_mark():
-    return REG.get(MARK_KEY)
 
 
 def spiral_shape():
@@ -1234,6 +1231,451 @@ def est_request(name):
     return out
 
 
+# ---------------------------------------------------------------- pen swap
+# Saved pens, the calibration gauge and the step reached, per drawing (swap.json). During a swap one helper keeps the port open, so that
+# nudges answer at once; release_helper() lets it go before anything else opens the port.
+SWAP_FILE = os.path.join(STATE, 'swap.json')
+SWAP = {}
+SWAPH = [None]           # the helper holding the port, if any
+SWAP_USED = [0.0]        # when it last did something
+SWAP_IDLE_S = 300
+
+
+def swap_load():
+    d = read_json(SWAP_FILE)
+    if isinstance(d, dict):
+        SWAP.update(d)
+    grounded()                 # whatever was held over a mark was let go when the server stopped
+
+
+def swap_save():
+    tmp = SWAP_FILE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(SWAP, f)
+    os.replace(tmp, SWAP_FILE)
+
+
+def swap_log(text):
+    try:
+        with open(os.path.join(STATE, 'swap.log'), 'a') as f:
+            f.write('%s\t%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), text))
+    except OSError:
+        pass
+
+
+def release_helper():
+    with lock:
+        if state['busy'] == 'swap':       # in the middle of a command: abort is the way to stop that
+            return False
+        p, SWAPH[0] = SWAPH[0], None
+        grounded()
+    if p is None:
+        return False
+    try:
+        p.stdin.write('quit\n')
+        p.stdin.close()
+        p.wait(20)
+    except Exception:  # noqa: BLE001
+        p.kill()
+    if p.returncode != 0:
+        set_state(homed=False, msg='Letting go of the plotter after the pen swap failed: check the pen, then press Home.')
+    return True
+
+
+def grounded():
+    """No pen is waiting over a mark any more. Called with the lock held."""
+    for d in SWAP.values():
+        if d.get('swap'):
+            d['swap']['hovering'] = False
+
+
+def swap_run(command, message, then):
+    """Send one command to the helper (starting it if needed) in the background; then() runs once it is done."""
+    with lock:
+        if state['busy'] or state['paused'] or not state['homed'] or state['pos'] is None:
+            return False, reg_check()
+        state.update(busy='swap', started=time.time(), tail='', job=None, msg=message)
+        pos, p = state['pos'], SWAPH[0]
+
+    def worker():
+        nonlocal p
+        out, t0 = [], time.time()
+
+        def answer():
+            for line in p.stdout:
+                out.append(line)
+                if line.split()[:1] in (['ready'], ['ok'], ['error']):
+                    return line.split()
+            return ['error']
+
+        try:
+            if p is None or p.poll() is not None:
+                p = subprocess.Popen([PY, PENHELPER, '%.3f' % pos[0], '%.3f' % pos[1]], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=BASE)
+                set_state(proc=p)
+                if answer()[0] != 'ready':
+                    raise RuntimeError('could not connect')
+                swap_log('connect %.2f s' % (time.time() - t0))
+                SWAPH[0] = p
+            set_state(proc=p)
+            t1 = time.time()
+            p.stdin.write(command + '\n')
+            p.stdin.flush()
+            r = answer()
+            if r[0] != 'ok':
+                raise RuntimeError(' '.join(r[1:]) or 'the helper stopped')
+            swap_log('%s %.2f s' % (command.split()[0], time.time() - t1))
+            with lock:
+                if state['busy'] != 'swap':       # aborted meanwhile
+                    return
+                state.update(busy=None, proc=None, pos=(float(r[1]), float(r[2])))
+                SWAP_USED[0] = time.time()
+                then()
+        except Exception as e:  # noqa: BLE001
+            if p is not None:
+                p.kill()
+            with lock:
+                SWAPH[0] = None
+                grounded()
+                if state['busy'] != 'swap':
+                    return
+                state.update(busy=None, proc=None, homed=False, tail=''.join(out)[-600:],
+                             msg='The pen swap stopped (%s). Press Home before going on.' % e)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True, 'ok'
+
+
+def carriage(spot, offset):
+    """Where the carriage goes for a mark at `spot` with this offset; ValueError if the pen cannot."""
+    (cx, cy), (rx, ry) = spot, reach()
+    x, y = cx + offset[0], cy + offset[1]
+    if not (swap.ARM <= x <= rx - swap.ARM and swap.ARM <= y <= ry - swap.ARM):
+        raise ValueError('That mark is past the reach of the pen: move the gauge further in.')
+    return x, y
+
+
+def add_old_half(root, x, y):
+    """Draw the top and left arms of a mark, centered on carriage position (x, y), before the layer."""
+    s = page_info(root)[2]
+    vb = root.get('viewBox')
+    minx, miny = [float(v) for v in re.split(r'[ ,]+', vb.strip())][:2] if vb else (0.0, 0.0)
+    pts = [(x, y - swap.ARM), (x, y), (x - swap.ARM, y)]
+    path = etree.Element(SVGNS + 'path')
+    path.set('d', 'M ' + ' L '.join('%.5f %.5f' % (minx + px / s, miny + py / s) for px, py in pts))
+    path.set('style', 'fill:none;stroke:#000000;stroke-width:%.5f' % (0.3 / s))
+    root.insert(0, path)
+
+
+def swapping():
+    """The drawing whose pen swap is under way, or None."""
+    return next((n for n, d in SWAP.items() if d.get('flow') in swap.SWAPPING), None)
+
+
+def settle(name, d):
+    """A plot that is no longer running (cancelled, failed, restarted) leaves the step it was started from."""
+    if d['flow'] != 'plotting':
+        return
+    if (state['busy'] == 'plot' or state['paused']) and (state['job'] or {}).get('file') == name:
+        return
+    pend = d['pending'] or {}
+    d['flow'] = 'stopped' if pend.get('mark') is not None else 'plot'
+    swap_save()
+
+
+def wizard_plot_ok(name, key):
+    d = SWAP.get(name)
+    if not d or d.get('flow') != 'plotting' or not d.get('pending') or d['pending']['layer'] != key:
+        return
+    if d['pending']['mark'] is not None:
+        d['marks'][d['pending']['mark']]['inked'] = True
+    swap.record(d, key, d['pending']['pen'])
+    d.update(flow='done', pending=None)
+    swap_save()
+
+
+def default_box(name):
+    """A new gauge in the middle of the part of the paper the pen can reach."""
+    (rx, ry), (pw, ph), (w, h) = reach(), paper_size(layout_of(name)), swap.BOX
+    return {'x': round(max(min(pw, rx) / 2 - w / 2, 0), 1), 'y': round(max(min(ph, ry) / 2 - h / 2, 0), 1), 'w': w, 'h': h}
+
+
+def swap_view(name):
+    source_path(name)
+    with lock:
+        d = swap.design(SWAP, name)
+        settle(name, d)
+        sx, sy = swap_signs()
+        pw, ph = paper_size(layout_of(name))
+        other = swapping()
+        ses, sug = d['swap'], swap.suggestion(d)
+        return {'active': d['active'], 'multi': d['multi'], 'flow': d['flow'], 'loaded': d['loaded'], 'box': d['box'],
+                'pens': [{'name': p['name'], 't': p.get('t'),
+                          'offset': [p['offset'][0] * sx or 0.0, p['offset'][1] * sy or 0.0] if p['offset'] else None}
+                         for p in d['pens']],
+                'marks': [{'x': m['x'], 'y': m['y'], 'other': m['other']} for m in d['marks'] if m['inked']],
+                'ready': len(swap.ready_marks(d)), 'room': len(swap.free_spots(d)), 'arm': swap.ARM, 'max': swap.MAX_PENS,
+                'layers': d['layers'], 'suggest': sug, 'order': d['order'], 'has_prev': bool(d['prev']),
+                'new_sheet': bool(d['prev']) and not d['steps'], 'pending': d['pending'], 'undo': bool(d['undo']),
+                'swap': {k: ses[k] for k in ('pen', 'out', 'hovering', 'new')} if ses else None,
+                'elsewhere': other if other != name else None,
+                'paper': [pw, ph]}
+
+
+def swap_post(data):
+    name, action = data.get('file'), data.get('action')
+    source_path(name)
+    try:
+        with lock:
+            if state['busy']:
+                return False, 'busy: %s' % state['busy']
+            d = swap.design(SWAP, name)
+            settle(name, d)
+            other = None if action in ('choose_plain', 'choose_multi') else swapping()
+            if other and other != name:
+                if action != 'leave':
+                    return False, 'A pen swap is under way for %s: finish it, or leave multi-pen there.' % other
+                d = SWAP[other]
+            ok, m = wizard_step(name if not other else other, d, action, data)
+            if ok:
+                swap_save()
+        if ok and action in ('accept', 'correct', 'undo', 'leave') and not (d['swap'] and d['flow'] in swap.SWAPPING):
+            release_helper()
+        return ok, m
+    except ValueError as e:
+        return False, str(e)
+
+
+def pen_named(d, data):
+    """The saved pen of this name, made if new."""
+    name = str(data.get('pen') or '').strip()[:30]
+    if not name:
+        raise ValueError('Give the pen a name.')
+    p = swap.pen(d, name)
+    if not p:
+        if len(d['pens']) >= swap.MAX_PENS:
+            raise ValueError('Three pens at most: forget one under "Pens and gauge".')
+        p = {'name': name, 'offset': None, 't': None}
+        d['pens'].append(p)
+    return p
+
+
+def use_offset(offset):
+    REG[OFFSET_KEY] = list(offset)
+    reg_save()
+
+
+def draw_mark(d, then):
+    """Have the pen in the holder draw one more mark (through the helper), then call then()."""
+    free = swap.free_spots(d)
+    if not free:
+        return False, 'The gauge is full: move it, or change the scrap and press Clear marks.'
+    p = swap.pen(d, d['loaded'])
+    if p and p['offset']:
+        use_offset(p['offset'])
+    x, y = carriage(free[0], reg_offset())
+
+    def done():
+        swap.add_mark(d, free[0], True)
+        then()
+        swap_save()
+    return swap_run('halves old %g %.3f %.3f' % (swap.ARM, x, y), 'Drawing a mark…', done)
+
+
+def finish_swap(d):
+    """The new pen is lined up: keep its offset, remembering what to restore on Undo."""
+    ses = d['swap']
+    p = swap.pen(d, ses['pen'])
+    d['undo'] = {'pen': p['name'], 'offset': p['offset'], 't': p.get('t'), 'reg': list(reg_offset())}
+    p.update(offset=list(ses['guess']), t=time.time())
+    use_offset(ses['guess'])
+    d.update(flow='ready', swap=None)
+    state['msg'] = '%s is lined up.' % p['name']
+
+
+def wizard_step(name, d, action, data):
+    """One action of the multi-pen steps. Called with the lock held."""
+    flow, ses, sx_sy = d['flow'], d['swap'], swap_signs()
+    resting = flow in ('plot', 'done', 'ready', 'stopped')
+
+    def moved(sign):
+        """The guess moved by the operator's (dx, dy), given their way round."""
+        return [round(min(max(g + sign * s * num(data.get(k) or 0, -5, 5, k), -MAX_SHIFT), MAX_SHIFT), 2)
+                for g, s, k in zip(ses['guess'], sx_sy, ('dx', 'dy'))]
+
+    def hover(guess, message):
+        m = d['marks'][ses['mark']]
+        x, y = carriage((m['x'], m['y']), guess)
+
+        def done():
+            ses.update(guess=guess, hovering=True)
+            state['msg'] = 'Hovering over the mark: nudge until the tip is over its center.'
+            swap_save()
+        return swap_run('hover %.3f %.3f %g' % (x, y, HOVER), message, done)
+
+    def draw_other(i, guess, then):
+        m = d['marks'][i]
+        x, y = carriage((m['x'], m['y']), guess)
+
+        def done():
+            m['other'] = [0.0, 0.0]
+            then()
+            swap_save()
+        return swap_run('halves new %g %.3f %.3f' % (swap.ARM, x, y), 'Drawing the other half…', done)
+
+    if action == 'enter':
+        if flow not in swap.SWAPPING and flow != 'plotting':
+            d['seat'] += 1               # the pen may have been moved since: earlier marks are not trusted
+            if not d['box']:
+                d['box'] = default_box(name)
+            d.update(flow='pen' if d['placed'] else 'place', undo=None)
+        d.update(active=True, multi=True)
+    elif action == 'leave':
+        if flow in ('pull', 'which') and data.get('pen'):      # the pen was taken out: which is in now?
+            p = pen_named(d, data)
+            d['seat'] += 1
+            d['loaded'] = p['name']
+            if p['offset']:
+                use_offset(p['offset'])
+        elif flow == 'which':
+            d['loaded'] = None
+        elif flow in ('center', 'judge'):
+            p = swap.pen(d, ses['pen'])
+            if p['offset']:
+                use_offset(p['offset'])
+        d.update(active=False, flow=None, swap=None, undo=None, pending=None)
+    elif action in ('choose_plain', 'choose_multi'):      # which of the two the Plot button does
+        d['multi'] = action == 'choose_multi'
+    elif action == 'box':
+        rx, ry = reach()
+        w, h = num(data.get('w'), swap.CELL, min(200, rx), 'gauge width'), num(data.get('h'), swap.CELL, min(200, ry), 'gauge height')
+        d['box'] = {'x': round(min(max(num(data.get('x'), -2000, 2000, 'x'), 0), rx - w), 1),
+                    'y': round(min(max(num(data.get('y'), -2000, 2000, 'y'), 0), ry - h), 1), 'w': w, 'h': h}
+    elif action == 'accept_gauge' and flow == 'place':
+        d.update(placed=True, flow='pen')
+    elif action == 'clear_marks' and flow not in ('center', 'judge', 'plotting'):
+        d['marks'] = []
+    elif action == 'change' and resting:
+        d.update(flow='pen', undo=None)
+    elif action == 'holder' and flow == 'pen':
+        if state['paused']:
+            return False, 'A plot is paused: Resume it, or Cancel first.'
+        p = pen_named(d, data)
+        if p['name'] != d['loaded']:
+            d['seat'] += 1
+        d['loaded'] = p['name']
+        if p['offset']:
+            use_offset(p['offset'])
+        else:                          # first time seen: it is lined up with whatever offset is in effect
+            p.update(offset=list(reg_offset()), t=time.time())
+        d['flow'] = 'plot'
+    elif action == 'rename' and flow not in swap.SWAPPING and flow != 'plotting':
+        new = str(data.get('to') or '').strip()[:30]
+        if not swap.pen(d, data.get('pen')) or not new or swap.pen(d, new):
+            return False, 'Give the pen a name of its own.'
+        swap.rename(d, data['pen'], new)
+    elif action == 'forget' and flow not in swap.SWAPPING and flow != 'plotting':
+        names = [p['name'] for p in d['pens']] if data.get('all') else [data.get('pen')]
+        d['pens'] = [p for p in d['pens'] if p['name'] not in names]
+        d['steps'] = [s for s in d['steps'] if s[1] not in names]
+        d['prev'] = [s for s in d['prev'] if s[1] not in names]
+        d['layers'] = {k: v for k, v in d['layers'].items() if v not in names}
+        d['undo'] = None
+        if d['loaded'] in names:
+            d.update(loaded=None, seat=d['seat'] + 1)
+            if resting:
+                d['flow'] = 'pen'
+    elif action == 'mark_drawn' and flow == 'stopped':
+        pend = d['pending'] or {}
+        i = pend.get('mark')
+        if i is not None and i < len(d['marks']):
+            if data.get('yes'):
+                d['marks'][i]['inked'] = True
+            else:
+                d['marks'][i]['seat'] = -1     # its spot stays taken: something may be there
+        d.update(flow='done' if data.get('yes') else 'plot', pending=None)
+    elif action == 'another' and flow == 'done':
+        d['flow'] = 'plot'
+    elif action == 'new_sheet' and flow in ('plot', 'done', 'ready'):
+        pw, ph = paper_size(layout_of(name))
+        d['marks'] = [m for m in d['marks'] if not (m['x'] <= pw and m['y'] <= ph)]
+        if d['steps']:
+            d.update(prev=d['steps'], steps=[])
+        d.update(flow='plot', undo=None)
+    elif action == 'order' and resting:
+        d['order'] = 'same' if data.get('value') == 'same' else 'reversed'
+    elif action == 'spare' and flow in ('plot', 'done', 'ready'):
+        err = reg_check()
+        if err:
+            return False, err
+        return draw_mark(d, lambda: d.update(undo=None))
+    elif action == 'swap' and flow in ('plot', 'done', 'ready'):
+        if not swap.pen(d, d['loaded']):
+            return False, 'Say which pen is in the holder first.'
+        if swap.ready_marks(d):
+            d.update(flow='pull', undo=None)
+        else:
+            err = reg_check()
+            if err:
+                return False, err
+            return draw_mark(d, lambda: d.update(flow='pull', undo=None))
+    elif action == 'kept' and flow == 'pull':
+        d['flow'] = 'done'
+    elif action == 'pulled' and flow == 'pull':
+        d['flow'] = 'which'
+    elif action == 'picked' and flow == 'which':
+        marks = swap.ready_marks(d)
+        if not marks:
+            return False, 'There is no mark to check against: leave multi-pen and start again.'
+        out = swap.pen(d, d['loaded'])
+        p = pen_named(d, data)
+        d['seat'] += 1
+        d['loaded'] = p['name']
+        d.update(flow='center', swap={'out': out['name'], 'pen': p['name'], 'mark': marks[0], 'hovering': False,
+                                      'spare': marks[1] if len(marks) > 1 else None, 'new': not p['offset'],
+                                      'guess': list(p['offset'] or out['offset'])})
+        ses = d['swap']
+        if not reg_check():               # homed: go straight over the mark
+            hover(ses['guess'], 'Moving over the mark…')
+    elif action == 'hover' and flow == 'center':
+        return hover(ses['guess'], 'Moving over the mark…')
+    elif action == 'nudge' and flow == 'center' and ses['hovering']:
+        return hover(moved(1), 'Nudging…')
+    elif action == 'draw_new' and flow == 'center':
+        if not ses['hovering']:
+            return False, 'Move over the mark first.'
+        return draw_other(ses['mark'], ses['guess'], lambda: d.update(flow='judge'))
+    elif action == 'accept' and flow == 'judge':
+        finish_swap(d)
+    elif action == 'accept' and flow == 'center' and (ses['hovering'] or not ses['new']):
+        finish_swap(d)
+    elif action == 'correct' and flow == 'judge':
+        guess = moved(-1)          # the new half landed (dx, dy) off: go the other way
+        miss = [round(s * num(data.get(k) or 0, -5, 5, k), 2) for s, k in zip(sx_sy, ('dx', 'dy'))]
+        first = d['marks'][ses['mark']]
+        if ses['spare'] is None:
+            first['other'] = miss
+            ses['guess'] = guess
+            finish_swap(d)
+            state['msg'] += ' The correction was not checked on paper.'
+        else:
+            i = ses['spare']
+
+            def then():
+                first['other'] = miss
+                ses.update(guess=guess, mark=i, spare=None)
+            return draw_other(i, guess, then)
+    elif action == 'undo' and d['undo'] and flow == 'ready':
+        u = d['undo']
+        swap.pen(d, u['pen']).update(offset=u['offset'], t=u['t'])
+        use_offset(u['reg'])
+        d['undo'] = None
+        state['msg'] = 'The offset of %s is back to what it was.' % u['pen']
+    else:
+        return False, 'That step is not available now.'
+    return True, 'ok'
+
+
 # ---------------------------------------------------------------- machine
 def set_state(**kw):
     with lock:
@@ -1249,7 +1691,7 @@ def done_msg(name, key):
                                                     ('%d s' % state['est']) if state.get('est') else '-'))
     except OSError:
         pass
-    return 'Done: %s, layer %s, plot time %s. The head is back at home. Change the pen, then plot the next layer.' % (name, key, t)
+    return 'Done: %s, layer %s, plot time %s. The head is back at home.' % (name, key, t)
 
 
 def read_json(path):
@@ -1339,6 +1781,7 @@ def run_machine(kind, argv, on_ok=None, fail_msg='failed', prep=None, run_msg=No
 
 def plot_ok(name, key):
     state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0), msg=done_msg(name, key))
+    wizard_plot_ok(name, key)
     notify_complete(name, key)
 
 
@@ -1349,23 +1792,36 @@ def do_home():
         if state['paused']:
             return False, 'A plot is paused: Resume it, or Abort first.'
         state.update(busy='home', started=time.time(), msg='Homing…', homed=False, tail='', job=None)
-        holding = HOLD[0] is not None
+        holding = SWAPH[0] is not None
     if holding:
-        release_hover()
+        release_helper()
     run_machine('home', [CLI, '-m', 'manual', '-M', 'machine_origin', '-f', ORIGIN_SETTINGS],
                 on_ok=lambda: state.update(busy=None, homed=True, proc=None, pos=(0.0, 0.0), msg='Homed. Ready to plot.'),
                 fail_msg='Homing failed')
     return True, 'homing'
 
 
-def do_plot(name, key, override=False):
+def do_plot(name, key, multi=False, mark=False):
     with lock:
         if state['busy']:
             return False, 'busy: %s' % state['busy']
         if state['paused']:
             return False, 'A plot is paused: Resume it, or Abort first.'
+        if swapping():
+            return False, 'A pen swap is under way: finish it, or leave multi-pen.'
         if not state['homed']:
             return False, 'Home the head first.'
+        d = swap.design(SWAP, name) if name in SWAP else None
+        if d:
+            settle(name, d)
+        if multi:
+            if not d or d['flow'] not in ('plot', 'ready') or not swap.pen(d, d['loaded']):
+                return False, 'Multi-pen is not at the plot step.'
+            p = swap.pen(d, d['loaded'])
+            if p['offset']:
+                use_offset(p['offset'])
+        elif d and d['active']:
+            return False, 'Leave multi-pen first.'
     info = info_for(name)
     lay = next((l for l in info['layers'] if l['key'] == key), None)
     if lay is None:
@@ -1373,11 +1829,21 @@ def do_plot(name, key, override=False):
     if not lay['ok']:
         return False, 'Blocked: ' + '; '.join(lay['why'])
     root = job_root(name, key)
-    mark = start_mark()
-    if mark:
-        if not mark['ok']:
+    spot = None
+    if multi and mark and not swap.ready_marks(d):       # one per seating, drawn before the layer
+        free = swap.free_spots(d)
+        if not free:
+            return False, 'The gauge is full: move it, or change the scrap and press Clear marks.'
+        spot = free[0]
+        try:
+            add_old_half(root, *carriage(spot, reg_offset()))
+        except ValueError as e:
+            return False, str(e)
+    start = start_mark()
+    if start:
+        if not start['ok']:
             return False, "The start mark is past the pen's reach: move or remove it."
-        add_start(root, mark)
+        add_start(root, start)
     job = os.path.join(JOBS, 'job.svg')
     etree.ElementTree(root).write(job)
     with lock:
@@ -1397,7 +1863,14 @@ def do_plot(name, key, override=False):
             os.remove(f)
         except OSError:
             pass
-    release_hover()
+    release_helper()
+    with lock:
+        if multi:
+            i = swap.add_mark(d, spot, False) if spot else None
+            d.update(flow='plotting', undo=None, pending={'layer': key, 'pen': d['loaded'], 'mark': i})
+        elif d:
+            d['multi'] = False
+        swap_save()
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-o', job, '--quiet', '-f', SETTINGS],
                 pre=back_to_origin(),
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '--quiet', '-f', SETTINGS],
@@ -1426,98 +1899,6 @@ def reg_check():
     return None
 
 
-def release_hover():
-    """Raise a pen left waiting over the mark, in the session that lowered it. True if there was one."""
-    with lock:
-        p, HOLD[0] = HOLD[0], None
-    if p is None:
-        return False
-    try:
-        p.stdin.write('\n')
-        p.stdin.close()
-        p.wait(20)
-    except Exception:  # noqa: BLE001
-        p.terminate()
-        try:
-            p.wait(5)
-        except Exception:  # noqa: BLE001
-            p.kill()
-    if p.returncode != 0:
-        set_state(homed=False, msg='Raising the pen from the mark failed: check the pen, then press Home.')
-    return True
-
-
-def do_mark(name, key, ox, oy, draw):
-    """Go to the mark + the entered offset from wherever the head is (no homing). Drawing the cross leaves the pen
-    up over its center, ready to be swapped (a new pen is clamped against the up position); a plain move waits there
-    with the pen just above the paper."""
-    m = reg_mark()
-    if not m:
-        return False, 'Place the mark first.'
-    tx, ty = m['x'] + ox, m['y'] + oy
-    rx, ry = reach()                       # not the paper: the mark may land on scrap beside it
-    arm = MARK_ARM if draw else 0
-    if not (arm <= tx <= rx - arm and arm <= ty <= ry - arm):
-        return False, 'That position (x %.1f, y %.1f) is outside the reach of the pen.' % (tx, ty)
-    err = reg_check()
-    if err:
-        return False, err
-    if prep_running[0]:
-        return False, 'Still preparing a drawing with vpype: try again in a moment.'
-    release_hover()
-    kind, fail = ('draw', 'Drawing the mark failed') if draw else ('move', 'Move failed')
-    with lock:
-        if state['busy']:
-            return False, 'busy: %s' % state['busy']
-        if not state['homed']:
-            return False, 'Home the head first.'
-        fx, fy = state['pos']
-        state.update(busy=kind, started=time.time(), tail='', job=None,
-                     msg='%s at x %.1f, y %.1f…' % ('Drawing the mark' if draw else 'Moving to the mark', tx, ty))
-    argv = [PY, REGMOVE] + ['%.3f' % v for v in (fx, fy, tx, ty)]
-    if draw:
-        argv += ['--draw', '%g' % MARK_ARM]
-        done = 'Mark drawn. The pen is up over x %.1f, y %.1f.' % (tx, ty)
-    else:
-        argv += ['--hover', '%g' % HOVER]
-        done = 'The pen is waiting just above x %.1f, y %.1f (offset %.1f, %.1f).' % ((tx, ty) + tuple(shown_offset()))
-
-    def worker():
-        out, p, hovered = [], None, False
-        try:
-            p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True, cwd=BASE)
-            set_state(proc=p)
-            for line in p.stdout:
-                out.append(line)
-                if line.strip() == 'hovering':
-                    with lock:
-                        if state['busy'] != kind:     # aborted meanwhile
-                            break
-                        HOLD[0], hovered = p, True
-                        state.update(busy=None, proc=None, pos=(tx, ty), msg=done)
-            rc = p.wait()
-        except Exception as e:  # noqa: BLE001
-            rc, out = 1, out + [str(e)]
-        with lock:
-            if hovered:
-                if HOLD[0] is p:          # it died while waiting: nobody asked it to let go
-                    HOLD[0] = None
-                    state.update(homed=False, msg='The pen stopped waiting over the mark unexpectedly: check it, then press Home.')
-                return
-            if state['busy'] != kind:     # aborted
-                return
-            if draw and rc == 0 and not any('rror' in line for line in out):
-                state.update(busy=None, proc=None, pos=(tx, ty), msg=done)
-                return
-            state.update(busy=None, homed=False, proc=None, tail=''.join(out)[-600:],
-                         msg='%s (exit %s). Re-home before plotting.' % (fail, rc))
-            notify_fail(kind, state['msg'])
-
-    threading.Thread(target=worker, daemon=True).start()
-    return True, 'drawing' if draw else 'moving'
-
-
 def do_pause():
     with lock:
         p = state['proc']
@@ -1544,7 +1925,7 @@ def do_resume():
             os.remove(f)
         except OSError:
             pass
-    release_hover()
+    release_helper()
     run_machine('plot', [PY, PLOTRUN, PROG, job, '-m', 'res_plot', '-o', job, '--quiet', '-f', SETTINGS],
                 prep=[PY, PLOTRUN, '--fake', PROG_TOTAL, job, '-m', 'res_plot', '--quiet', '-f', SETTINGS],
                 run_msg='Resuming %s, layer %s…' % (j.get('file'), j.get('layer')),
@@ -1554,8 +1935,10 @@ def do_resume():
 
 
 def do_abort():
-    release_hover()
+    release_helper()
     with lock:
+        SWAPH[0] = None                    # a helper mid-command is state['proc'], stopped below
+        grounded()
         p = state['proc']
         was = state['busy'] or ('paused' if state['paused'] else None)
         state.update(busy='abort', msg='Aborting…', homed=False, paused=False, pausing=False, pos=None)
@@ -1582,10 +1965,10 @@ def do_penup():
             return False, 'busy: %s' % state['busy']
         if state['paused']:
             return False, 'A plot is paused: Resume it, or Abort first.'
-        holding = HOLD[0] is not None
+        holding = SWAPH[0] is not None
         state.update(busy='penup', started=time.time(), msg='Raising pen…')
     if holding:
-        release_hover()
+        release_helper()
         with lock:
             state.update(busy=None, msg=state['msg'] if not state['homed'] else 'Pen raised.')
         return True, 'pen up'
@@ -1597,23 +1980,10 @@ def do_penup():
 
 def reg_post(action, data):
     try:
-        if action == 'mark':
-            with lock:
-                if state['busy'] or state['paused']:
-                    return False, 'busy: the mark can only be changed while the plotter is idle.'
-                if data.get('remove'):
-                    REG.pop(MARK_KEY, None)
-                else:
-                    rx, ry = reach()
-                    x = num(data.get('x'), MARK_ARM, rx - MARK_ARM, 'x')
-                    y = num(data.get('y'), MARK_ARM, ry - MARK_ARM, 'y')
-                    REG[MARK_KEY] = {'x': x, 'y': y}
-                reg_save()
-            return True, 'ok'
         if action == 'start':
             with lock:
-                if state['busy'] or state['paused']:
-                    return False, 'busy: the start mark can only be changed while the plotter is idle.'
+                if (state['busy'] or state['paused']) and set(data) - {'x', 'y'}:     # moving it is always allowed
+                    return False, 'busy: the start mark can only be reshaped or removed while the plotter is idle.'
                 if data.get('remove'):
                     REG.pop(START_KEY, None)
                 else:
@@ -1638,16 +2008,15 @@ def reg_post(action, data):
         sx, sy = swap_signs()      # entered the operator's way; kept and applied in page directions
         ox = num(data.get('x'), -MAX_SHIFT, MAX_SHIFT, 'x offset') * sx or 0.0
         oy = num(data.get('y'), -MAX_SHIFT, MAX_SHIFT, 'y offset') * sy or 0.0
-        if action in ('offset', 'move', 'draw'):
+        if action == 'offset':
             with lock:
+                if swapping():
+                    return False, 'A pen swap is under way: finish it, or leave multi-pen.'
                 if state['busy'] or state['paused']:
                     return False, 'busy: offsets can only be changed while the plotter is idle.'
                 REG[OFFSET_KEY] = [ox, oy]
                 reg_save()
-        if action == 'offset':
             return True, 'ok'
-        if action in ('move', 'draw'):
-            return do_mark(name, key, ox, oy, action == 'draw')
     except ValueError as e:
         return False, str(e)
     return False, 'unknown action'
@@ -1740,6 +2109,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, fs)
             elif u.path == '/api/layers':
                 self.send(200, info_for(q.get('file')))
+            elif u.path == '/api/swap':
+                self.send(200, swap_view(q.get('file')))
             elif u.path == '/api/settings':
                 self.send(200, settings_view())
             elif u.path == '/api/estimate':
@@ -1769,7 +2140,7 @@ class H(BaseHTTPRequestHandler):
             if u.path == '/api/home':
                 ok, m = do_home()
             elif u.path == '/api/plot':
-                ok, m = do_plot(data.get('file'), data.get('layer'))
+                ok, m = do_plot(data.get('file'), data.get('layer'), bool(data.get('multi')), bool(data.get('mark')))
             elif u.path == '/api/abort':
                 ok, m = do_abort()
             elif u.path == '/api/pause':
@@ -1790,6 +2161,8 @@ class H(BaseHTTPRequestHandler):
             elif u.path == '/api/settings/vpype':
                 ok, m = vpype_test(data)
                 return self.send(200, {'ok': ok, 'message': m})
+            elif u.path == '/api/swap':
+                ok, m = swap_post(data)
             elif u.path.startswith('/api/reg/'):
                 ok, m = reg_post(u.path[len('/api/reg/'):], data)
             else:
@@ -1808,6 +2181,7 @@ LOGO = open(os.path.join(ROOT, 'web', 'plotmaster.svg'), encoding='utf-8').read(
 if __name__ == '__main__':
     est_load()
     reg_load()
+    swap_load()
     cfg_load()
     machine_apply()
     os.environ['PLOTMASTER_ENGINE_SETTINGS'] = SETTINGS     # what regmove.py reads

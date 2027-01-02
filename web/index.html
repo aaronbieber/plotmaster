@@ -16,7 +16,8 @@
   nav .info { color:#666; font-size:15px; flex:1; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #alert { display:none; padding:10px 20px; background:var(--bad); color:#fff; font-weight:600; }
   main { display:grid; grid-template-columns: 380px 1fr; gap:24px; padding:20px; align-items:start; }
-  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  main > div { min-width:0; }
+  @media (max-width:900px) { main { grid-template-columns:minmax(0,1fr); } }
   .panel { background:#fff; border:1px solid var(--line); border-radius:3px; margin-bottom:12px; }
   .panel > h2 { margin:0; padding:12px 16px; font-size:15px; font-weight:400; color:var(--acc); }
   .panel > h2 .ic { display:inline-block; width:18px; text-align:center; color:#222; margin-right:3px; }
@@ -35,6 +36,7 @@
   button.primary:hover:not(:disabled) { background:linear-gradient(#2a95ff,#0a62c6); }
   .btns { display:flex; gap:8px; margin-top:12px; }
   .btns button { flex:1; }
+  .bi { width:.75em; height:.75em; fill:currentColor; margin-right:6px; }
   .bar { height:22px; background:#e8e8e8; border-radius:3px; overflow:hidden; margin-top:8px; position:relative; }
   .bar > div { height:100%; width:0; background:linear-gradient(#1a85ef,#0757b3); transition:width .6s; }
   @property --p { syntax:'<percentage>'; inherits:false; initial-value:0%; }
@@ -63,11 +65,12 @@
   @keyframes stripes { to { background-position:113.137px 0; } }
   #stage.prep img, #stage.prep svg { visibility:hidden; }
   #l_fields { margin-top:10px; }
-  #plotnote { min-height:1.45em; text-align:center; }
+  #plotnote { text-align:center; }
+  #plotnote:empty, #shiftnote:empty { display:none; }
   .below { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px; align-items:start; }
   .below .panel { margin:0; }
-  .col { display:grid; gap:12px; align-content:start; min-width:0; }
-  @media (max-width:1100px) { .below { grid-template-columns:1fr; } }
+  .col { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; align-content:start; min-width:0; }
+  @media (max-width:1100px) { .below { grid-template-columns:minmax(0,1fr); } }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }
   .grid2 label { display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--mut); }
   .grid2 input[type=number] { width:74px; padding:5px 6px; border:1px solid #ccc; border-radius:3px; font:inherit; text-align:right; }
@@ -85,10 +88,36 @@
   #stage svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   .spin { display:inline-block; width:11px; height:11px; border:2px solid #cfcfcf; border-top-color:var(--acc); border-radius:50%; animation:sp .8s linear infinite; vertical-align:-2px; margin-right:6px; }
   @keyframes sp { to { transform:rotate(360deg); } }
-  .reg { display:flex; gap:14px; align-items:center; margin:6px 0 0; }
+  .reg { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin:6px 0 0; }
   .reg label { display:flex; align-items:center; gap:5px; color:var(--mut); }
   .reg input { width:74px; padding:5px 6px; border:1px solid #ccc; border-radius:3px; font:inherit; text-align:right; }
   .reg input:disabled { background:#f3f3f3; }
+  .reg input[type=text] { width:auto; flex:1; text-align:left; }
+  .reg select { padding:4px; font:inherit; }
+  .pen { padding:5px 8px; border:1px solid var(--line); border-radius:3px; margin:4px 0; }
+  .pen small { display:block; color:var(--mut); }
+  .pen .penacts { display:flex; gap:12px; }
+  .sw_h { font-size:16px; font-weight:700; margin:2px 0 8px; }
+  #sw_body { border:1px solid var(--acc); border-radius:3px; padding:10px; margin-top:12px; }
+  #sw_body button { width:100%; margin-top:8px; }
+  #sw_body .row2 { display:flex; gap:8px; }
+  #sw_body .row2 button { flex:1; padding-left:4px; padding-right:4px; white-space:nowrap; }
+  #sw_body .arrows { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  #sw_body .arrows button { min-height:44px; font-size:20px; }
+  #sw_body .lnks { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin-top:10px; }
+  .split { display:flex; position:relative; flex:1; }
+  .btns .split #plot { flex:1; border-radius:3px 0 0 3px; }
+  .btns .split #plotmore { flex:none; border-radius:0 3px 3px 0; border-left-color:#fff6; padding:6px 10px; }
+  #plotmenu { display:none; background:#fff; position:absolute; left:0; right:0; top:100%; z-index:5; margin-top:2px; box-shadow:0 2px 8px #0003; }
+  #plotmenu button { width:100%; }
+  @media (max-width:600px) {      /* a phone: less padding, and targets big enough for a thumb */
+    nav { gap:10px; padding:0 10px; }
+    main { padding:8px; gap:12px; }
+    .view { padding:8px; }
+    #statepanel .body { padding:10px; }
+    #sw_body button { min-height:44px; }
+    #sw_body .arrows button { min-height:56px; }
+  }
   button.on { background:linear-gradient(#e0eefc,#c4defa); border-color:var(--acc); }
   a.lnk { color:var(--acc); cursor:pointer; text-decoration:underline; font-size:12.5px; }
   nav .gear { font-size:20px; cursor:pointer; color:#444; padding:4px 8px; user-select:none; }
@@ -205,7 +234,7 @@
     </div>
 
     <div class="panel" id="statepanel">
-      <h2><span class="ic">&#9432;</span> State</h2>
+      <h2><span class="ic">&#9432;</span> Status</h2>
       <div class="body">
         <div class="kv">State: <b id="sstate">–</b></div>
         <div class="note" id="smsg" style="margin-top:2px"></div>
@@ -214,19 +243,22 @@
         <div class="kv">Uploaded: <b id="sup">–</b></div>
         <div class="kv">Page: <b id="spage">–</b></div>
         <div class="layers" id="layers"><div class="layer ph"><div><b>Pick a drawing in the list below.</b><small>&nbsp;</small></div></div></div>
+        <div id="sw_body" style="display:none"></div>
         <hr>
         <div class="kv">Approx. total plot time: <b id="pest">–</b></div>
         <div class="kv">Plot time: <b id="ptime">–</b></div>
         <div class="kv">Plot time left: <b id="pleft">–</b> <span class="note" id="pleftnote"></span></div>
         <div class="kv">Plotted: <b id="pdone">–</b></div>
         <div class="bar idle" id="bar"><div></div><span>–</span></div>
-        <div class="btns">
-          <button id="plot" class="primary" disabled>Plot</button>
-          <button id="pause" disabled>Pause</button>
+        <div class="btns" id="jobbtns">
+          <div class="split" id="plotsplit"><button id="plot" class="primary" disabled>Plot</button><button id="plotmore" class="primary" title="Other ways to plot" disabled>&#9662;</button>
+            <div id="plotmenu"><button id="plotalt">Multi-pen plot</button></div></div>
+          <button id="pause" disabled style="display:none"><svg class="bi" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1h2.5v8H1.5zM6 1h2.5v8H6z"/></svg>Pause</button>
           <button id="resume" class="primary" style="display:none">Resume</button>
-          <button id="abort" disabled>Cancel</button>
+          <button id="abort" disabled style="display:none"><svg class="bi" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg>Cancel</button>
         </div>
         <div class="note" id="plotnote"></div>
+        <div class="note" id="shiftnote"></div>
       </div>
     </div>
 
@@ -282,26 +314,10 @@
           <label>Turns <input id="s_turns" type="number" min="1" max="30" step="1"></label>
           <label>Size <input id="s_size" type="number" min="2" max="30" step="1"> mm</label>
         </div>
-        <div class="btns"><button id="splace" title="Put the start mark on the preview, then drag it anywhere the pen reaches">Place start mark</button></div>
+        <div class="btns" id="sadd"><button id="splace" title="Put a start mark on the preview, then drag it anywhere the pen reaches">Add start mark</button></div>
         <div class="note" id="snote"></div>
       </div>
     </div>
-    </div>
-    <div class="panel" id="regpanel">
-      <h2><span class="ic">&#10011;</span> Pen swap <span class="tools" style="font-size:13px"><a class="lnk" id="rclear" style="display:none">remove mark</a></span></h2>
-      <div class="body">
-        <div class="reg">
-          <label>X offset <input id="regx" type="number" step="0.1" value="0"> mm</label>
-          <label>Y offset <input id="regy" type="number" step="0.1" value="0"> mm</label>
-          <a class="lnk" id="roff" title="Set both offsets to 0">clear</a>
-        </div>
-        <div class="btns">
-          <button id="rplace" title="Put the mark on the preview, then drag it anywhere the pen reaches">Place mark</button>
-          <button id="rdraw" title="Draw the cross at the mark plus the offset, then stop over its center with the pen up">Draw mark</button>
-          <button id="rmove" title="Move to the mark plus the offset and lower the pen to just above the paper">Move to mark</button>
-        </div>
-        <div class="note" id="regnote"></div>
-      </div>
     </div>
     </div>
   </div>
@@ -348,7 +364,7 @@ async function poll() {
     $('home').disabled = locked(); $('penup').disabled = locked();
     lockMachine();
     // state panel
-    const word = j.alert ? 'Error' : j.paused ? 'Paused' : j.pausing ? 'Pausing' : j.busy === 'plot' ? 'Plotting' : j.busy === 'home' ? 'Homing' : j.busy === 'abort' ? 'Cancelling' : j.busy === 'move' ? 'Moving' : j.busy === 'draw' ? 'Drawing mark' : j.busy ? 'Working' : j.port ? 'Operational' : 'Offline';
+    const word = j.alert ? 'Error' : j.paused ? 'Paused' : j.pausing ? 'Pausing' : j.busy === 'plot' ? 'Plotting' : j.busy === 'home' ? 'Homing' : j.busy === 'abort' ? 'Cancelling' : j.busy === 'swap' ? 'Pen swap' : j.busy ? 'Working' : j.port ? 'Operational' : 'Offline';
     $('sstate').textContent = word;
     $('smsg').textContent = j.msg || '';
     const pr = j.progress, frac = pr ? pr.frac : (j.busy === 'plot' ? 0 : null);
@@ -366,7 +382,8 @@ async function poll() {
     const al = $('alert'); al.style.display = j.alert ? 'block' : 'none'; al.textContent = j.alert || '';
     // buttons
     $('pause').disabled = j.busy !== 'plot' || j.pausing;
-    $('pause').style.display = j.paused ? 'none' : '';
+    $('pause').style.display = j.busy === 'plot' ? '' : 'none';
+    $('abort').style.display = locked() ? '' : 'none';
     $('resume').style.display = j.paused ? '' : 'none';
     $('abort').disabled = !(j.busy || j.paused);
     document.body.classList.toggle('locked', locked());
@@ -376,6 +393,7 @@ async function poll() {
       curFile = j.job.file; wantLayer = String(j.job.layer); markFile(); loadLayers();
     }
     updatePlot();
+    if (info && !swDrag) { await loadSwap(); showSwap(); }
   } catch(e) { $('navinfo').textContent = 'No answer from Plotmaster.'; st.offline = true; updatePlot(); }
 }
 let est = {}, estFor = null, estTimer = null;
@@ -400,44 +418,41 @@ async function loadEstimate() {
   showEst();
   if (Object.values(est).some(e => e.status === 'calculating' || e.status === 'queued')) estTimer = setTimeout(loadEstimate, 2000);
 }
-function setRegInputs() { const o = (info && info.offset) || [0, 0]; $('regx').value = o[0]; $('regy').value = o[1]; }
 function updateStart() {
   const have = info && layer !== null, free = have && !locked();
   const sm = have && info.start;
-  $('splace').disabled = !free; $('splace').textContent = placing === 'start' ? 'Done placing' : 'Place start mark'; $('splace').classList.toggle('on', placing === 'start');
+  $('splace').disabled = !free; $('sadd').style.display = sm ? 'none' : '';
   $('s_turns').disabled = $('s_size').disabled = !free;
   $('sclear').style.display = sm && free ? '' : 'none';
-  $('snote').textContent = !have ? '' : placing === 'start' ? 'Drag the green circle anywhere in the preview, usually onto scrap.'
-    : !sm ? 'Off. Place one to have a spiral drawn just before every plot, to get a dry pen flowing.'
-    : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. The pen offset applies to it; the margin does not.';
-}
-function updateReg() {
-  updateStart();
-  const have = info && layer !== null, free = have && !locked() && st.port;
-  const mk = have && info.mark;
-  $('rplace').disabled = !free; $('rplace').textContent = placing === 'swap' ? 'Done placing' : 'Place mark'; $('rplace').classList.toggle('on', placing === 'swap');
-  $('rmove').disabled = $('rdraw').disabled = !(free && st.homed && mk);
-  $('regx').disabled = $('regy').disabled = !free;
-  $('rclear').style.display = mk && !locked() ? '' : 'none';
-  $('roff').style.visibility = free && (+$('regx').value || +$('regy').value) ? '' : 'hidden';    // only when there is something to clear
-  $('regnote').textContent = !have ? '' : placing === 'swap' ? 'Drag the green circle anywhere in the preview. It may sit off the paper, on scrap.'
-    : !mk ? 'No mark yet: press Place mark.'
-    : 'Mark at x ' + mk.x.toFixed(1) + ', y ' + mk.y.toFixed(1) + ' mm. The offset moves the mark and every plot until you change it.'
-      + (st.homed ? '' : ' Home the head to draw or move to it.');
+  $('snote').textContent = !have ? '' : !sm ? 'Off. Add one to have a spiral drawn just before every plot, to get a dry pen flowing.'
+    : 'Drawn just before every plot, at x ' + sm.x.toFixed(1) + ', y ' + sm.y.toFixed(1) + ' mm. Drag it in the preview to move it, usually onto scrap. The pen offset applies to it; the margin does not.';
 }
 function updatePlot() {
-  updateReg();
+  updateStart();
   const lay = info && info.layers.find(l => l.key === layer);
-  const why = whyNoPlot(lay);
-  $('plot').disabled = !!why;
-  $('plotnote').textContent = why;
+  const why = whyNoPlot(lay), ready = info && sw && swFor === info.file, multi = ready && sw.multi;
+  $('plot').textContent = multi ? 'Multi-pen plot' : 'Plot';
+  $('plot').disabled = multi ? locked() : !!why;
+  $('plotalt').textContent = multi ? 'Plot' : 'Multi-pen plot';
+  $('plotalt').disabled = locked() || !ready;      // choosing only changes what the button does
+  $('plotmore').disabled = !ready || locked();
+  $('plotnote').textContent = inWizard() || multi || locked() ? '' : why;     // while busy, Status already says so
+  jobButtons();
+  const off = info && !inWizard() && !locked() && (info.offset[0] || info.offset[1]);
+  const t = off ? 'Plots are shifted ' + info.offset[0] + ', ' + info.offset[1] + ' mm (a pen offset). <a class="lnk">clear</a>' : '';
+  if ($('shiftnote').dataset.html !== t) { $('shiftnote').innerHTML = t; $('shiftnote').dataset.html = t; }
 }
-const BUSY = {plot: 'A plot is running.', home: 'The head is homing.', abort: 'Cancelling the plot.', penup: 'Lifting the pen.', move: 'The head is moving.', draw: 'Drawing the mark.'};
+function jobButtons() {      // only the buttons that apply are shown; Pause, Resume and Cancel are set by poll()
+  $('plotsplit').style.display = locked() || (inWizard() && sw.active) ? 'none' : '';
+  $('jobbtns').style.display = [...$('jobbtns').children].some(c => c.style.display !== 'none') ? '' : 'none';
+}
+const BUSY = {plot: 'A plot is running.', home: 'The head is homing.', abort: 'Cancelling the plot.', penup: 'Lifting the pen.', swap: 'The head is moving for the pen swap.'};
 function whyNoPlot(lay) {
   if (st.offline) return 'No answer from Plotmaster.';
   if (st.paused) return 'A plot is paused: Resume or Cancel it first.';
   if (st.busy) return BUSY[st.busy] || 'The plotter is busy.';
   if (!curFile) return 'There is no drawing to plot.';
+  if (sw && (sw.elsewhere || SWAPPING.includes(sw.flow))) return 'A pen swap is under way.';
   if (prepState === 'preparing') return 'The drawing is still being prepared.';
   if (prepState === 'error') return 'The drawing could not be prepared: see the vpype error above.';
   if (!lay) return 'The drawing is not loaded yet.';
@@ -482,7 +497,7 @@ function drawFiles() {
 async function loadLayers(quiet) {
   const name = curFile; if (!name) return;
   clearTimeout(prepTimer);
-  if (info && info.file !== name) { info = null; prepState = ''; updatePlot(); }
+  if (info && info.file !== name) { info = null; prepState = ''; $('sw_body').style.display = 'none'; updatePlot(); }
   if (!quiet && !info) layerMsg('Reading…');    // a reload of the same drawing keeps what is on screen
   const {ok, j} = await api('/api/layers?file=' + encodeURIComponent(name));
   if (!ok) { info = null; setPreparing(false); layerMsg('Could not read this file.'); return; }
@@ -505,7 +520,7 @@ async function loadLayers(quiet) {
   const f = allFiles.find(x => x.name === name);
   $('sfile').textContent = name; $('sup').textContent = f ? fmtDate(f.mtime) : '–';
   $('spage').textContent = j.page_w.toFixed(0) + ' × ' + j.page_h.toFixed(0) + ' mm';
-  drawLayers(); showPreview(); loadEstimate();
+  drawLayers(); showPreview(); loadEstimate(); loadSwap();
 }
 function drawLayers() {
   const box = $('layers'); box.innerHTML = '';
@@ -515,15 +530,16 @@ function drawLayers() {
     const b = l.bounds ? 'x '+l.bounds[0].toFixed(0)+'–'+l.bounds[2].toFixed(0)+', y '+l.bounds[1].toFixed(0)+'–'+l.bounds[3].toFixed(0)+' mm' : 'nothing visible';
     d.innerHTML = '<input type="radio" name="layer"' + (l.key === layer ? ' checked' : '') + '><div><b>' +
       (info.kind === 'none' ? 'Whole drawing' : 'Layer ' + l.key) + '</b>' + (l.visible_in_file ? '' : ' <span class="note">(hidden in the file)</span>') +
+      (sw && sw.layers[l.key] ? ' <span class="note">' + esc(sw.layers[l.key]) + '</span>' : '') +
       '<small>' + b + (l.ok ? '' : ' – ' + l.why.join('; ')) + '</small></div>';
     d.onclick = () => {
       if (locked()) return;
       layer = l.key; localStorage.setItem('pl.file', curFile); localStorage.setItem('pl.layer', String(layer));
-      placing = false; drawLayers(); showPreview(); updatePlot(); showEst();
+      drawLayers(); showPreview(); updatePlot(); showEst(); if (sw) showSwap();
     };
     box.appendChild(d);
   });
-  setRegInputs(); $('s_turns').value = info.spiral.turns; $('s_size').value = info.spiral.size; updatePlot();
+  $('s_turns').value = info.spiral.turns; $('s_size').value = info.spiral.size; updatePlot();
 }
 let prepTimer = null, layFor = null, prepState = '', shownForm = '';
 function setPreparing(on) {
@@ -555,7 +571,7 @@ $('l_cols').oninput = $('l_rows').oninput = fullGrid;
 async function postLayout(body) {
   const {ok, j} = await api('/api/layout', Object.assign({file: curFile}, body));
   if (!ok) { alert(j.message || j.error || 'Not saved'); return; }
-  layFor = null; placing = false; info = null; loadLayers();
+  layFor = null; info = null; loadLayers();
 }
 const applyLayout = () => { if (curFile) postLayout({paper: $('l_paper').value, orient: $('l_orient').value, paper_w: $('l_paper_w').value, paper_h: $('l_paper_h').value, tiling: $('l_tiling').checked, rows: $('l_rows').value, cols: $('l_cols').value,
   copies: $('l_copies').value, margin: $('l_margin').value, gap: $('l_gap').value, rotate: $('l_rotate').checked, optimize: $('l_opt').checked}); };
@@ -681,8 +697,8 @@ $('wh_clear').onclick = async () => { if (!confirm('Remove the saved webhook add
 $('wh_test').onclick = async () => { $('wh_res').textContent = 'Sending…'; const {j} = await api('/api/settings/test', {}); await loadSettings(); $('wh_res').textContent = j.message || ''; };
 document.querySelectorAll('#setov [data-ev]').forEach(c => { c.onchange = async () => { await api('/api/settings', {events: {[c.dataset.ev]: c.checked}}); }; });
 
-// ---- pen swap: the draggable mark and the buttons
-let placing = false, mpos = null, dragging = false;
+// ---- the preview's guides, and the draggable start mark
+let dragging = false;
 function drawOv() {
   if (!info) return;
   const W = info.frame.x, H = info.frame.y, RX = info.area.x, RY = info.area.y, lx = info.limits.x, ly = info.limits.y;
@@ -699,83 +715,272 @@ function drawOv() {
   const pages = info.tiled ? info.tiles : [[info.layout.margin, info.layout.margin, info.page_w, info.page_h]];
   for (const [x, y, w, t] of pages) h += guide(x, y, w, t, x + w > lx || y + t > ly ? '#c01c28' : '#999', 0.3);
   const [ox, oy] = info.shift;      // marks are inked where the carriage goes: their spot plus the pen offset
-  const m = info.mark;
-  if (m && placing !== 'swap') h += '<path transform="translate(' + (m.x + ox) + ' ' + (m.y + oy) + ')" d="M-5 0H5M0 -5V5" stroke="#000" stroke-width="0.6" fill="none"/>';
-  const sm = info.start;
-  if (sm && placing !== 'start') h += '<path transform="translate(' + (sm.x + ox) + ' ' + (sm.y + oy) + ')" d="' + spiral(info.spiral) + '" stroke="#000" stroke-width="0.5" fill="none"/>';
   const dot = (q, r, color) => '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="' + r + '" fill="' + color + '"/>';
+  h += swapOverlay(k);
   if (ends && ends.start) h += dot(ends.start, 1.8, '#1a7f37') + dot(ends.end, 1.2, '#c01c28');   // red is smaller: both show if they coincide
-  const half = placing === 'start' ? info.spiral.size / 2 : 5;
-  if (placing && mpos) {      // the drag handle: a green ring around a "move" icon
-    const green = '#1a7f37', line = 'fill="none" stroke="' + green + '" stroke-width="2" vector-effect="non-scaling-stroke"';
-    h += '<g id="grab" transform="translate(' + mpos.x + ' ' + mpos.y + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
-      '<circle r="' + Math.max(7, half + 2) + '" ' + line.replace('fill="none"', 'fill="transparent"') + '/>' +
-      '<path d="M-4.5 0H4.5M0 -4.5V4.5M-3 -1.5L-4.5 0L-3 1.5M3 -1.5L4.5 0L3 1.5M-1.5 -3L0 -4.5L1.5 -3M-1.5 3L0 4.5L1.5 3" ' + line + ' stroke-linecap="round" stroke-linejoin="round"/></g>';
+  const sm = info.start, half = info.spiral.size / 2;
+  if (sm) {      // the start mark, with room around it to take hold of
+    h += '<g id="grab" transform="translate(' + (sm.x + ox) + ' ' + (sm.y + oy) + ')" style="pointer-events:all;cursor:grab;touch-action:none">' +
+      '<circle r="' + Math.max(7, half + 2) + '" fill="transparent"/>' +
+      '<path d="' + spiral(info.spiral) + '" stroke="#0757b3" stroke-width="0.5" fill="none"/></g>';
   }
   $('ov').innerHTML = h;
-  const g = $('grab'); if (!g) return;
+  dragBox(W, H);
+  dragMark(W, H);
+}
+function dragMark(W, H) {
+  const g = $('grab'); if (!g) return;      // always draggable: a plot under way keeps the spot it started with
+  const RX = info.area.x, RY = info.area.y, [ox, oy] = info.shift, half = info.spiral.size / 2;
+  const start = {x: info.start.x + ox, y: info.start.y + oy};
+  let from = null, at = null;
   const toMm = e => { const r = $('ov').getBoundingClientRect(); return {x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H}; };
-  g.onpointerdown = e => { dragging = true; g.setPointerCapture(e.pointerId); e.preventDefault(); };
+  g.onpointerdown = e => { dragging = true; from = toMm(e); at = null; g.setPointerCapture(e.pointerId); e.preventDefault(); };
   g.onpointermove = e => {
-    if (!dragging) return;
+    if (!from) return;
     const p = toMm(e);
-    // the handle and its stored spot (handle minus offset) must both stay within reach
+    // the mark where it is inked and its stored spot (that minus the offset) must both stay within reach
     const fit = (v, o, far) => Math.round(Math.min(far - half + Math.min(o, 0), Math.max(half + Math.max(o, 0), v)) * 10) / 10;
-    mpos = {x: fit(p.x, ox, RX), y: fit(p.y, oy, RY)};
-    g.setAttribute('transform', 'translate(' + mpos.x + ' ' + mpos.y + ')');
+    at = {x: fit(start.x + p.x - from.x, ox, RX), y: fit(start.y + p.y - from.y, oy, RY)};
+    g.setAttribute('transform', 'translate(' + at.x + ' ' + at.y + ')');
   };
-  g.onpointerup = () => { dragging = false; saveMark(); };
+  g.onpointerup = g.onpointercancel = async () => { if (!from) return; from = null; dragging = false; if (at) await saveMark(at); };
 }
-async function refreshInfo() { wantLayer = String(layer); await loadLayers(); }
-async function saveMark() {
-  const {j} = await api(placing === 'start' ? '/api/reg/start' : '/api/reg/mark', {x: Math.round((mpos.x - info.shift[0]) * 10) / 10, y: Math.round((mpos.y - info.shift[1]) * 10) / 10});
-  if (!j.ok) { alert(j.message || j.error); return; }
-  await refreshInfo();
+// ---- multi-pen plot: the steps shown in Status (the server keeps which step it is)
+let sw = null, swFor = null, swDrag = false, swDrawn = '';
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;'}[c]));
+const SWAPPING = ['pull', 'which', 'center', 'judge'];
+let fixing = false, nudgeStep = 1, leaving = null, managing = false, markChoice = null, seenSuggest = '', seenFlow = '';
+const inWizard = () => !!(sw && swFor === (info && info.file) && (sw.active || sw.elsewhere));
+async function loadSwap() {
+  if (!info) return;
+  const name = info.file;
+  const {ok, j} = await api('/api/swap?file=' + encodeURIComponent(name));
+  if (!ok || !info || info.file !== name || swDrag) return;
+  if (swFor !== name) { leaving = null; managing = false; seenSuggest = ''; seenFlow = ''; }
+  sw = j; swFor = name;
+  if (sw.flow !== seenFlow) { seenFlow = sw.flow; fixing = false; leaving = null; markChoice = null; }
+  const sug = sw.active && sw.flow === 'plot' && sw.suggest;      // offered once: a different layer may then be picked
+  const key = sug ? name + ' ' + sw.order + ' ' + sug.layer + ' ' + sug.pen : '';
+  if (key && key !== seenSuggest) {
+    seenSuggest = key;
+    const l = info.layers.find(x => String(x.key) === sug.layer);
+    if (l && l.key !== layer) { layer = l.key; localStorage.setItem('pl.layer', layer); drawLayers(); showPreview(); showEst(); }
+  }
+  showSwap(); updatePlot();
+  const drawn = JSON.stringify([name, j.active, j.box, j.marks, j.layers, j.flow]);
+  if (drawn !== swDrawn) { swDrawn = drawn; drawLayers(); drawOv(); }
 }
-const regVals = () => ({file: info.file, layer: layer, x: $('regx').value || 0, y: $('regy').value || 0});
-$('rplace').onclick = async () => {
-  if (!info || layer === null) return;
-  await togglePlacing('swap', info.mark);
+const btn = (a, text, cls, off, arg) => '<button data-a="' + a + '"' + (arg === undefined ? '' : ' data-v="' + esc(arg) + '"') + (cls ? ' class="' + cls + '"' : '') + (off ? ' disabled' : '') + '>' + text + '</button>';
+const link = (a, text) => '<a class="lnk" data-a="' + a + '">' + text + '</a>';
+const links = (...l) => '<div class="lnks">' + l.filter(Boolean).join('') + '</div>';
+const head = t => '<div class="sw_h">' + t + '</div>';
+const note = t => t ? '<div class="note">' + t + '</div>' : '';
+const penField = (value, skip) => '<div class="reg"><input id="sw_name" type="text" list="penlist" maxlength="30" autocomplete="off" placeholder="Pen name" value="' + esc(value || '') + '"></div>' +
+  '<datalist id="penlist">' + sw.pens.filter(p => p.name !== skip).map(p => '<option value="' + esc(p.name) + '">').join('') + '</datalist>';
+const boxFields = () => '<div class="reg"><label>Gauge <input id="sw_w" type="number" min="10" max="200" step="10" value="' + sw.box.w + '"> &times; <input id="sw_h" type="number" min="10" max="200" step="10" value="' + sw.box.h + '"> mm</label>' + link('turn', 'turn') + '</div>';
+const arrows = () => '<div class="arrows">' + [['-1,0', '&larr;'], ['0,-1', '&uarr;'], ['0,1', '&darr;'], ['1,0', '&rarr;']].map(([d, t]) => btn('arrow', t, '', locked(), d)).join('') + '</div>' +
+  '<div class="row2">' + [0.25, 0.5, 1].map(v => btn('size', v + ' mm', v === nudgeStep ? 'on' : '', false, v)).join('') + '</div>';
+const overArt = () => {      // by the bounding box of each layer, so it can warn when nothing is really there
+  const b = sw.box;
+  return !!b && info.layers.some(l => l.bounds && b.x < l.bounds[2] && b.x + b.w > l.bounds[0] && b.y < l.bounds[3] && b.y + b.h > l.bounds[1]);
 };
-async function togglePlacing(which, at) {
-  if (placing === which) { placing = false; drawOv(); updateReg(); return; }
-  placing = which;
-  mpos = at ? {x: at.x + info.shift[0], y: at.y + info.shift[1]} : {x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)};
-  await saveMark();   // drops the mark at once; dragging moves it
+const gaugeNote = () => (overArt() ? ' <b>The gauge covers part of the drawing.</b>' : '') + (sw.room ? '' : ' <b>The gauge is full:</b> move it, or change the scrap and ' + link('clearmarks', 'clear marks') + '.');
+const layerName = k => info.kind === 'none' ? 'the drawing' : 'layer ' + esc(k);
+
+function screen() {
+  if (sw.elsewhere) return head('A pen swap is under way') + note('For ' + esc(sw.elsewhere) + '. Finish it there, or leave it.') + btn('gothere', 'Go to it', 'primary') + links(link('leave', 'Leave that multi-pen plot'));
+  const busy = locked(), held = esc(sw.loaded || ''), s = sw.swap, idle = !st.busy;
+  const homeNote = !st.homed && !st.busy ? note('Press Home first.') : '';
+  const noDraw = busy || !st.homed || !st.port;
+  if (leaving) return head(leaving === 'ask' ? 'Did you take ' + held + ' out?' : 'Which pen is in the holder?') +
+    (leaving === 'ask' ? btn('leaveyes', 'Yes, it is out', '', busy) + btn('leaveno', 'No, it is still in', 'primary', busy)
+      : penField('') + btn('leaveholder', 'Leave multi-pen', 'primary', busy)) + links(link('stay', '&lsaquo; Back'));
+  const leave = idle ? link('leave', 'Leave multi-pen') : '';
+  if (managing) return head('Pens and gauge') + (sw.pens.map(p => '<div class="pen"><b>' + esc(p.name) + '</b>' + (p.name === sw.loaded ? ' <span class="note">in the holder</span>' : '') +
+      '<small>' + (p.offset ? 'offset ' + p.offset[0] + ', ' + p.offset[1] + ' mm · ' + when(p.t) : 'not measured') + '</small>' +
+      '<span class="penacts"><a class="lnk" data-a="rename" data-v="' + esc(p.name) + '">rename</a> <a class="lnk" data-a="forget" data-v="' + esc(p.name) + '">forget</a></span></div>').join('') || note('No saved pens.')) +
+    boxFields() + btn('clearmarks', 'Clear marks', '', busy) + (sw.flow === 'plot' || sw.flow === 'done' || sw.flow === 'ready' ? btn('change', 'A different pen is in the holder', '', busy) : '') +
+    (sw.pens.length ? btn('forgetall', 'Forget all pens', '', busy) : '') + links(link('unmanage', '&lsaquo; Back'), leave);
+  const foot = links(link('manage', 'Pens and gauge'), leave);
+  if (sw.flow === 'place') return head('Place the calibration gauge') + note('Drag the blue box on the preview, on or off the paper, where the pen can draw.' + gaugeNote()) +
+    boxFields() + btn('gauge', 'Accept gauge placement', 'primary', busy) + links(leave);
+  if (sw.flow === 'pen') return head('Which pen is in the holder?') + penField(sw.loaded) + btn('holder', 'Accept', 'primary', busy) + foot;
+  if (sw.flow === 'plotting') return head('Plotting ' + layerName(sw.pending.layer) + ' with ' + esc(sw.pending.pen)) +
+    note(sw.pending.mark !== null ? 'A mark is drawn first.' : '') + note(st.paused ? 'Paused: Resume or Cancel below.' : '');
+  if (sw.flow === 'stopped') return head('The plot stopped') + note('Did the mark get drawn, both arms? It is in the gauge on the page.') +
+    btn('markyes', 'Yes, the mark is there', 'primary', busy) + btn('markno', 'No, or only part of it', '', busy) + links(leave);
+  if (sw.flow === 'plot' || sw.flow === 'ready') {
+    const sug = sw.suggest, lay = info.layers.find(l => l.key === layer), why = whyNoPlot(lay);
+    const wants = sug && sug.pen !== sw.loaded;
+    const markDefault = !(sug && sug.last && String(layer) === sug.layer);
+    const mark = markChoice === null ? markDefault : markChoice;
+    return head(sw.flow === 'ready' ? held + ' is lined up' : 'Plot with ' + held) +
+      (sw.new_sheet ? note('New sheet. Order: ' + (sw.order === 'reversed' ? 'reversed' : 'the same as last time') + '. ' + link(sw.order === 'reversed' ? 'same' : 'reversed', sw.order === 'reversed' ? 'Same order as last sheet' : 'Reverse the order')) : '') +
+      (wants ? note('<b>Last sheet, ' + layerName(sug.layer) + ' was plotted with ' + esc(sug.pen) + '.</b> ' + held + ' is in the holder.') +
+        btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark with ' + held + ', then swap', 'primary', sw.ready ? busy : noDraw) : '') +
+      btn('plot', 'Plot ' + layerName(layer) + ' with ' + held, wants ? '' : 'primary', !!why) + note(why) +
+      (sw.ready ? note('A mark from ' + held + ' is already down.') : '<label class="chkline"><input type="checkbox" id="sw_mark"' + (mark ? ' checked' : '') + '> Draw a mark first</label>') +
+      note(gaugeNote()) +
+      (wants ? '' : btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', '', sw.ready ? busy : noDraw)) +
+      (sw.flow === 'ready' && sw.undo ? links(link('undo', 'Undo this offset')) : '') +
+      links(!sw.new_sheet && Object.keys(sw.layers).length ? link('sheet', 'New sheet') : '', link('manage', 'Pens and gauge'), leave);
+  }
+  if (sw.flow === 'done') return head(held + ': done') + note(sw.ready ? sw.ready + (sw.ready > 1 ? ' marks' : ' mark') + ' from ' + held + ' to check the next pen against.' : held + ' has no mark down yet.') +
+    btn('swap', sw.ready ? 'Swap pen' : 'Draw a mark, then swap', 'primary', sw.ready ? busy : noDraw) +
+    btn('another', 'Plot another layer', '', busy) + (sw.ready ? btn('spare', 'Draw a spare mark with ' + held, '', noDraw) : '') + homeNote + note(gaugeNote()) +
+    links(link('sheet', 'New sheet'), link('manage', 'Pens and gauge'), leave);
+  if (sw.flow === 'pull') return head('Take out ' + held + ' and put in the next pen') + note('Clamp it at your usual height.') +
+    btn('pulled', "I've swapped", 'primary', busy) + btn('kept', "I didn't take it out", '', busy) + links(leave);
+  if (sw.flow === 'which') return head('Which pen is in now?') + penField('') + btn('picked', 'Accept', 'primary', busy) +
+    note('The head then moves over the mark. Nothing is drawn.') + links(leave);
+  if (sw.flow === 'center') {
+    const name = esc(s.pen);
+    if (!s.hovering) return head('Center ' + name + "'s tip") + note('Move the head over the mark.') + btn('hover', 'Move over the mark', 'primary', noDraw) + homeNote + links(leave);
+    return head('Center ' + name + "'s tip") + note('Nudge until the tip is over the middle of the mark.') + arrows() +
+      btn('draw', 'Draw the other half with ' + name, 'primary', busy) + btn('ok', 'Accept without drawing', '', busy) + links(leave);
+  }
+  if (sw.flow === 'judge') {
+    if (fixing) return head('Where did the new half land?') + note('Tap the way it is off from the first half.') + arrows() +
+      links(link('unfix', '&lsaquo; Back'), leave);
+    return head('Do the halves line up?') + btn('ok', 'Yes', 'primary', busy) + btn('fix', 'No, fix it', '', busy) + links(leave);
+  }
+  return '';
+}
+const when = sec => {      // the time today, the date before that
+  const t = new Date(sec * 1000);
+  return t.toDateString() === new Date().toDateString() ? t.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}) : t.toLocaleDateString([], {month:'short', day:'numeric'});
+};
+function showSwap() {
+  const el = $('sw_body'), show = inWizard(), html = show ? screen() : '';
+  jobButtons();
+  el.style.display = show ? '' : 'none';
+  if (el.dataset.html === html) return;      // left alone while unchanged, so typing and taps are not lost
+  const typing = document.activeElement === $('sw_name'), typed = typing ? $('sw_name').value : null;
+  el.innerHTML = html; el.dataset.html = html;
+  if (typed !== null && $('sw_name')) { $('sw_name').value = typed; $('sw_name').focus(); }
+}
+async function swapDo(action, extra) {
+  if (!swFor) return false;
+  const {ok, j} = await api('/api/swap', Object.assign({file: swFor, action}, extra || {}));
+  if (!ok) alert(j.message || j.error || 'Not done');
+  await poll();
+  while (st.busy === 'swap') { await new Promise(r => setTimeout(r, 200)); await poll(); }
+  await refreshInfo();
+  return ok;
+}
+async function startPlot(multi) {
+  await saving;
+  if (!info) return;
+  const body = {file: info.file, layer: layer};
+  if (multi) { body.multi = true; body.mark = $('sw_mark') ? $('sw_mark').checked : false; }
+  const {j} = await api('/api/plot', body); if (!j.ok) alert(j.message || j.error);
+  await poll(); await loadSwap();
+}
+function swapOverlay(k) {      // the gauge, and the lines really drawn in it, placed as the drawing is (shifted by the pen offset)
+  if (!sw || swFor !== info.file || !sw.active || !sw.box) return '';
+  const b = sw.box, one = k ? 1 / k : 1, [ox, oy] = info.shift, a = sw.arm;
+  const line = (x, y, dir) => '<path d="M' + x + ' ' + (y + dir * a) + 'V' + y + 'H' + (x + dir * a) + '" fill="none" stroke="#000" stroke-width="0.5"/>';
+  let h = '';
+  for (const m of sw.marks) {
+    h += line(m.x + ox, m.y + oy, -1);
+    if (m.other) h += line(m.x + ox + m.other[0], m.y + oy + m.other[1], 1);
+  }
+  return h + '<rect id="swbox" x="' + (b.x + ox) + '" y="' + (b.y + oy) + '" width="' + b.w + '" height="' + b.h + '" fill="transparent" stroke="#0757b3" stroke-width="' + 1.5 * one + '" style="pointer-events:all;cursor:grab;touch-action:none"/>';
+}
+function dragBox(W, H) {
+  const g = $('swbox'); if (!g) return;
+  let from = null, at = null;
+  const toMm = e => { const r = $('ov').getBoundingClientRect(); return {x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H}; };
+  g.onpointerdown = e => { if (SWAPPING.includes(sw.flow) || locked()) return; swDrag = true; from = toMm(e); at = null; g.setPointerCapture(e.pointerId); e.preventDefault(); };
+  g.onpointermove = e => {
+    if (!from) return;
+    const p = toMm(e), fit = (v, most) => Math.round(Math.min(most, Math.max(0, v)));
+    at = {x: fit(sw.box.x + p.x - from.x, info.area.x - sw.box.w), y: fit(sw.box.y + p.y - from.y, info.area.y - sw.box.h)};
+    g.setAttribute('x', at.x + info.shift[0]); g.setAttribute('y', at.y + info.shift[1]);
+  };
+  g.onpointerup = g.onpointercancel = async () => { if (!from) return; from = null; swDrag = false; if (at) await swapDo('box', {x: at.x, y: at.y, w: sw.box.w, h: sw.box.h}); };
+}
+const setBox = (w, h) => swapDo('box', {x: sw.box.x, y: sw.box.y, w, h});
+$('sw_body').onchange = e => {
+  if (e.target.id === 'sw_mark') markChoice = e.target.checked;
+  if (e.target.id === 'sw_w' || e.target.id === 'sw_h') setBox(+$('sw_w').value, +$('sw_h').value);
+};
+// the pen field starts with a name; tapping it empties it, so that every saved pen is offered
+$('sw_body').addEventListener('focusin', e => { if (e.target.id === 'sw_name' && e.target.value) { e.target.dataset.was = e.target.value; e.target.value = ''; } });
+$('sw_body').addEventListener('focusout', e => { if (e.target.id === 'sw_name' && !e.target.value && e.target.dataset.was) e.target.value = e.target.dataset.was; });
+$('sw_body').onclick = async e => {
+  const el = e.target.closest('[data-a]'); if (!el || el.disabled) return;
+  const a = el.dataset.a, v = el.dataset.v, name = $('sw_name') ? $('sw_name').value.trim() : '';
+  const named = async (action) => { if (!name) { $('sw_name').focus(); return false; } $('sw_name').blur(); return swapDo(action, {pen: name}); };
+  if (a === 'gauge') await swapDo('accept_gauge');
+  else if (a === 'holder') await named('holder');
+  else if (a === 'picked') await named('picked');
+  else if (a === 'plot') await startPlot(true);
+  else if (a === 'gothere') { curFile = sw.elsewhere; wantLayer = null; localStorage.setItem('pl.file', curFile); markFile(); await loadLayers(); }
+  else if (a === 'leave') { if (!sw.elsewhere && sw.flow === 'pull') leaving = 'ask'; else if (!sw.elsewhere && sw.flow === 'which') leaving = 'holder'; else { managing = false; await swapDo('leave'); } }
+  else if (a === 'leaveyes') leaving = 'holder';
+  else if (a === 'leaveno') { leaving = null; await swapDo('leave'); }
+  else if (a === 'leaveholder') { if (await named('leave')) leaving = null; }
+  else if (a === 'stay') leaving = null;
+  else if (a === 'manage') managing = true;
+  else if (a === 'unmanage') managing = false;
+  else if (a === 'change') { managing = false; await swapDo('change'); }
+  else if (a === 'rename') { const to = prompt('New name for ' + v, v); if (to && to.trim() && to.trim() !== v) await swapDo('rename', {pen: v, to}); }
+  else if (a === 'forget') { if (confirm('Forget ' + v + ' and its offset?')) await swapDo('forget', {pen: v}); }
+  else if (a === 'forgetall') { if (confirm('Forget the saved pens of this drawing?')) await swapDo('forget', {all: true}); }
+  else if (a === 'clearmarks') { if (confirm('Clear the marks? Do this when the scrap or paper under the gauge has changed.')) await swapDo('clear_marks'); }
+  else if (a === 'turn') { const w = $('sw_w').value; $('sw_w').value = $('sw_h').value; $('sw_h').value = w; await setBox(+$('sw_w').value, +$('sw_h').value); }
+  else if (a === 'same' || a === 'reversed') await swapDo('order', {value: a});
+  else if (a === 'sheet') { if (confirm('Start a new sheet? Marks on the paper are removed from the preview.')) await swapDo('new_sheet'); }
+  else if (a === 'markyes' || a === 'markno') await swapDo('mark_drawn', {yes: a === 'markyes'});
+  else if (['swap', 'spare', 'another', 'pulled', 'kept', 'hover', 'undo'].includes(a)) await swapDo(a);
+  else if (a === 'draw') await swapDo('draw_new');
+  else if (a === 'ok') await swapDo('accept');
+  else if (a === 'fix') fixing = true;
+  else if (a === 'unfix') fixing = false;
+  else if (a === 'size') nudgeStep = +v;
+  else if (a === 'arrow') {
+    const [dx, dy] = v.split(',').map(n => n * nudgeStep);
+    if (await swapDo(sw.flow === 'judge' ? 'correct' : 'nudge', {dx, dy})) fixing = false;
+  }
+  showSwap();
+};
+
+async function refreshInfo() { wantLayer = String(layer); await loadLayers(); }
+async function saveMark(at) {     // `at` is where it is inked; the stored spot is that minus the pen offset
+  const {j} = await api('/api/reg/start', {x: Math.round((at.x - info.shift[0]) * 10) / 10, y: Math.round((at.y - info.shift[1]) * 10) / 10});
+  if (!j.ok) alert(j.message || j.error);
+  await refreshInfo();     // also puts it back if it was refused
 }
 function spiral(s) {     // the same curve the server plots, around 0,0
   const n = Math.round(s.turns * 36) || 1;
   return 'M' + Array.from({length: n + 1}, (_, i) => { const f = i / n, a = f * s.turns * 2 * Math.PI; return (s.size / 2 * f * Math.cos(a)).toFixed(2) + ' ' + (s.size / 2 * f * Math.sin(a)).toFixed(2); }).join('L');
 }
-$('splace').onclick = async () => { if (info && layer !== null) await togglePlacing('start', info.start); };
+$('splace').onclick = async () => {      // in the middle of the reach; dragging moves it
+  if (info && layer !== null && !info.start) await saveMark({x: Math.round(info.limits.x / 2), y: Math.round(info.limits.y / 2)});
+};
 $('sclear').onclick = async () => {
   if (!confirm('Remove the start mark?')) return;
-  if (placing === 'start') placing = false;
   await api('/api/reg/start', {remove: true}); refreshInfo();
 };
 $('s_turns').onchange = $('s_size').onchange = () => { saving = (async () => {      // Plot waits for this too
   const {j} = await api('/api/reg/start', {turns: $('s_turns').value, size: $('s_size').value}); if (!j.ok) alert(j.message || j.error); await refreshInfo();
 })(); };
-$('rclear').onclick = async () => {
-  if (!confirm('Remove the mark?')) return;
-  placing = false; await api('/api/reg/mark', {remove: true}); refreshInfo();
-};
-let saving = Promise.resolve();      // Plot waits for this, so a value just typed is in the plot
-const saveOffset = () => { saving = (async () => { const {j} = await api('/api/reg/offset', regVals()); if (!j.ok) { alert(j.message || j.error); setRegInputs(); return; } await refreshInfo(); })(); };
-$('regx').onchange = saveOffset; $('regy').onchange = saveOffset;
-$('roff').onclick = () => { if ($('regx').disabled) return; $('regx').value = $('regy').value = 0; saveOffset(); };
-$('rmove').onclick = async () => { placing = false; const {j} = await api('/api/reg/move', regVals()); if (!j.ok) alert(j.message || j.error); poll(); refreshInfo(); };
-$('rdraw').onclick = async () => { placing = false; const {j} = await api('/api/reg/draw', regVals()); if (!j.ok) alert(j.message || j.error); poll(); refreshInfo(); };
-
+let saving = Promise.resolve();      // Plot waits for this, so a value just changed is in the plot
 $('home').onclick = async () => { const {j} = await api('/api/home', {}); if (j.message && !j.ok) alert(j.message); poll(); };
 $('penup').onclick = async () => { const {j} = await api('/api/penup', {}); if (j.message && !j.ok) alert(j.message); poll(); };
 $('abort').onclick = async () => { await api('/api/abort', {}); poll(); };
 $('pause').onclick = async () => { const {j} = await api('/api/pause', {}); if (!j.ok) alert(j.message || j.error); poll(); };
 $('resume').onclick = async () => { const {j} = await api('/api/resume', {}); if (!j.ok) alert(j.message || j.error); poll(); };
-$('plot').onclick = async () => {
-  await saving;
-  if (!info || $('plot').disabled) return;
-  const {j} = await api('/api/plot', {file: info.file, layer: layer}); if (!j.ok) alert(j.message || j.error); poll();
+$('plot').onclick = async () => { if (sw && swFor === (info && info.file) && sw.multi) { await swapDo('enter'); showSwap(); } else await startPlot(false); };
+$('plotmore').onclick = e => { e.stopPropagation(); $('plotmenu').style.display = $('plotmenu').style.display === 'block' ? 'none' : 'block'; };
+document.addEventListener('click', () => { $('plotmenu').style.display = 'none'; });
+$('plotalt').onclick = async () => { await swapDo(sw.multi ? 'choose_plain' : 'choose_multi'); };
+$('shiftnote').onclick = async e => {
+  if (!e.target.closest('a')) return;
+  const {ok, j} = await api('/api/reg/offset', {file: info.file, layer: layer, x: 0, y: 0});
+  if (!ok) alert(j.message || j.error);
+  await refreshInfo();
 };
 window.addEventListener('resize', () => { if (!dragging) drawOv(); });   // the line widths depend on the scale
 $('refresh').onclick = loadFiles;
